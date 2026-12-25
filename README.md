@@ -6,13 +6,18 @@ Java 21 · Spring Boot 4.2.1 · PostgreSQL 17 · Redis · Apache Kafka · Three.
 
 [Architecture](docs/ARCHITECTURE.md) · [Payments](docs/PAYMENTS.md) · [Security controls](docs/SECURITY.md) · [Test results](docs/TESTING.md) · [Bug review](docs/BUGS.md) · [Image credits](docs/CREDITS.md)
 
-## Version 2.6.0
+## Version 2.10.0
+
+- **Group bookings.** Choose one to eight seats or standing passes. A group is held and confirmed together. Each admission gets its own QR image, print button and cancellation record. Stadium maps use circles around the field or stage.
+- **Entry and email.** Open **Admin → Scan entry** for the correct show. Read the QR with the camera, select a PNG or JPEG, or enter the printed code. Check the show and choose **Check in**. Admission is final. Gates are available for any upcoming show and remain available during the event. Use a disposable ticket to test.
+- **Booking stress test.** Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stress.ps1` from the repository root after setup. This starts a separate Compose project with temporary test data. [Results and scope](docs/TESTING.md).
+- **Security.** CI checks packaged Maven dependencies against OSV and runs npm audit. Dependabot checks for updates weekly.
 
 - **Two-step sign-in.** Customers enter their username or email and password. Registration and password recovery use a six-digit email code. Only an enrolled customer or administrator sees an authenticator prompt after a successful password check.
 - **Showtimes and inventory.** Three cinema titles offer multiple screenings. Each screening has its own inventory. Stadium demos include a cricket match, a football match and a concert. Open grounds offer standing passes. All dates, layouts and matches are fictional.
 - **Organizer tools.** The separate Admin button opens sales totals, cancellations, live holds, ticket face value, occupancy by category, top shows, search and CSV export. Edit details per showtime, reschedule with ticket reissue or archive unused inventory.
 - **Operations.** A monitoring profile provisions eight Grafana panels and Prometheus. A k6 test and an isolated recovery drill exercise the service. See [Operations](docs/OPERATIONS.md) and [test results](docs/TESTING.md).
-- **Payment status.** Compose forces DEMO checkout. The customer wallet holds UPI IDs and debit or credit card references limited to the last four digits. It cannot charge a card, authorize a UPI payment or issue a refund.
+- **Checkout.** DEMO is the default. Razorpay supports verified capture and organizer-approved refunds. [Configuration and limitations](docs/PAYMENTS.md).
 
 ## Start on Windows
 
@@ -24,7 +29,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
 
 This generates .env on first use, builds the app, starts monitoring and waits for the event API. Add `-NoMonitor` to skip Grafana and Prometheus. No local Java, Maven or Node installation is needed for Compose. On macOS or Linux run `python3 scripts/setup.py` followed by `docker compose --profile monitor up --build -d`.
 
-Existing installations should use the same .env and Compose project name **sightline-v2**. Back up data before upgrading. Flyway applies V4 to the current database. Old reset links stop working. Keep your original MFA_KEY, database passwords and admin credentials. Never commit .env. Avoid deleting volumes. Stop the stack using `docker compose --profile monitor down`.
+Existing installations should use the same .env and Compose project name **sightline-v2**. Back up data before upgrading. Flyway applies V5 to v2.6 databases. Verify PAYMENT_MODE=DEMO before testing. Keep your original MFA_KEY, database passwords and admin credentials. Never commit .env. Avoid deleting volumes. Stop the stack using `docker compose --profile monitor down`.
 
 Open [Sightline](http://localhost:8080) and [Mailpit](http://localhost:8025) in separate tabs. Verification codes expire after five minutes or five wrong attempts. Resend after 30 seconds. A replacement invalidates the previous code. The local inbox catches messages without sending external mail.
 
@@ -34,8 +39,8 @@ Open [Sightline](http://localhost:8080) and [Mailpit](http://localhost:8025) in 
 2. Customer login opens discovery. Try the featured events, search, city picker, category filters, starting price and date range. Tap a heart to save an event.
 3. Open an event to see its date, venue, language, duration, age guidance and description. Choose **Choose seats**. No seat is selected initially.
 4. Tap a seat to reveal **View from my seat**. Drag, use the arrow keys, zoom or reset. The interactive view loads only on demand. A simulated Canvas projection is available when WebGL fails.
-5. Hold one seat for up to ten minutes. The server shortens that deadline if the event starts sooner. Only a hold you explicitly made is restored on reload. In DEMO mode, confirm without transferring money.
-6. From your account, edit your display name or city, view saved events, cancel upcoming tickets, print ticket history, check payment status, review notifications, set up an authenticator, change your password or sign out other devices.
+5. Hold your selection for up to ten minutes. The server shortens that deadline if the event starts sooner. Only a hold you explicitly made is restored on reload. In DEMO mode, confirm without transferring money.
+6. From your account, edit your display name or city, view saved events, cancel upcoming tickets, download or print an individual ticket, check payment status, review notifications, set up an authenticator, change your password or sign out other devices.
 
 7. For optional MFA, select your profile and **Want to authenticate yourself?**. Confirm your current password, scan the QR in Google Authenticator and enter a fresh code. To disable MFA, use the same toggle with password and TOTP. For password recovery an enrolled account needs both the email code and a fresh authenticator code.
 
@@ -46,7 +51,7 @@ Open the generated .env **privately**. The setup scripts generate a unique ADMIN
 1. In an authenticator app, add an account using a **time-based setup key**. Enter the ADMIN_TOTP value once. Use six digits, SHA-1 and 30-second intervals if asked.
 2. Enter ADMIN_EMAIL and ADMIN_PASSWORD. On the second screen enter the current six-digit authenticator code. Codes are single-use. After a successful login, wait for the next code before signing in again.
 3. The admin dashboard opens automatically. You can also open it using the Admin header button. Customers have no organizer key, role switch or administrative route access.
-4. Use **Add event** to set the venue, city, time in IST, price, category, language, age, duration, artwork and description. Choose bundled artwork or upload a JPEG or PNG under 3 MB. Set capacity and optionally add up to seven extra showtimes. Published capacity, venue and price stay fixed. To change those fields, archive an unused show and create another.
+4. Use **Add event** to set the venue, city, time in IST, price, category, language, age, duration, artwork and description. Choose bundled artwork or upload a JPEG or PNG under 3 MB. Set capacity and optionally add up to seven extra showtimes. Use **Price** to change the base price once live holds end. Tier differences and confirmed ticket prices are preserved. Administrators cannot book.
 5. **Reschedule** an event. Confirmed customers keep their seats, receive fresh ticket IDs and see an inbox update. Pending holds expire. Use separate browser profiles to try the customer and administrator views side by side.
 
 Admin credentials are bootstrapped at first startup. Modifying the initial password in .env later does not change a stored password. The application never promotes an existing customer by matching email. Keep the MFA encryption key with your protected database backups. Changing it makes existing authenticator enrollments unreadable.
@@ -57,7 +62,7 @@ Admin credentials are bootstrapped at first startup. Modifying the initial passw
 | --- | --- |
 | Password recovery | Use **Forgot password?** and open [Mailpit](http://localhost:8025) locally. The demo mail server catches the message. It does not send mail to a real inbox. |
 | Support contacts | Set SUPPORT_PHONE and SUPPORT_EMAIL in .env to display clickable phone and email links. Both are public when set. |
-| Payments | DEMO only. See [payment boundaries](docs/PAYMENTS.md). |
+| Payments | DEMO by default. See [payment boundaries](docs/PAYMENTS.md). |
 | Ports | If you change APP_PORT, also adjust PUBLIC_URL. Use the same host consistently when testing cookies. |
 | Apply settings | Run `docker compose up -d --force-recreate app`. Keep the original database passwords and MFA_KEY. |
 

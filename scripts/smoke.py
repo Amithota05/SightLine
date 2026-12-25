@@ -53,6 +53,7 @@ def admin_login(c):
     c('mfa/disable',{},403)
 def main():
     a,b,admin=client(),client(),client()
+    assert a("config")["payment"]=="DEMO"
     a('holds',{},401)
     d=register(a);second=register(b)
     a('admin/events',{},403)

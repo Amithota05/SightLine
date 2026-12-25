@@ -1,5 +1,18 @@
 # Verification and performance
 
+## 2.10 booking contention
+
+Run `scripts/stress.ps1` using PowerShell after setup. It uses an isolated Compose project, a disposable database and Redis, an embedded Kafka broker and a random local HTTP port. Each synthetic customer gets a distinct authenticated session. The 64 workers reuse CSRF sessions and the test process raises its shared loopback write quota. Production quotas stay unchanged. Registration and external payment processing are outside the timed workload.
+
+| Customers | Seats | Confirmed | HTTP 409 | Confirmation retries | Elapsed |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1 | 1 | 999 | 1 | 3.42 s |
+| 5,000 | 100 | 100 | 4,900 | 100 | 7.95 s |
+
+The local Java 21 run passed all 21 tests with RUN_INTEGRATION and RUN_STRESS enabled. SQL assertions checked unique buyers, seats, issued tickets and cleared holds. These timings include CSRF setup. This test measures contention with 64 workers. The earlier k6 figures cover availability reads.
+
+The local Redis pause, application restart and Kafka pause checks passed using service processes. A mobile Chromium check matched an SMTP attachment in Mailpit to a downloaded QR ticket, decoded that image and rejected repeated admission. The print test intercepts the browser print command. Hardware cameras, printers, external email delivery and live provider transactions were outside this run.
+
 ## Email OTP checks
 
 The 2.6.0 integration suite checks the lifetime, cooldown, five-attempt cap, scope, expiry and single use under 16 simultaneous requests. HTTP and browser checks use a disposable Compose stack with the default local Mailpit ports. Leave real SMTP settings unset during these checks. The Compose workflow uses a fresh demo database. Verification here used processes on loopback.

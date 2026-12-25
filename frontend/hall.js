@@ -25,11 +25,15 @@ export function mount(target, label, show, poster) {
     col = Number(label.slice(1));
   camera.position.set(x(col), 1.22 + row * 0.19, z(row));
   if (stadium) {
-    const angle = (col - 6.5) * 0.025;
+    const index = row * 12 + col - 1,
+      ring = Math.floor(index / 72);
+    const angle =
+      (2 * Math.PI * ((index % 72) + 0.5)) /
+      Math.min(72, show.capacity - ring * 72);
     camera.position.set(
-      Math.sin(angle) * (74 + row * 0.88),
-      5.6 + row * 0.48,
-      Math.cos(angle) * (74 + row * 0.88),
+      Math.sin(angle) * (74 + ring * 4),
+      5.6 + ring * 2.6,
+      Math.cos(angle) * (74 + ring * 4),
     );
   }
   camera.rotation.order = "YXZ";

@@ -138,8 +138,9 @@ class Payments {
 
   private String order(UUID token, int amount) {
     try {
-      String payload =
-          json.writeValueAsString(
+      JsonNode data =
+          provider(
+              "orders",
               Map.of(
                   "amount",
                   amount,
@@ -149,20 +150,6 @@ class Payments {
                   token.toString(),
                   "partial_payment",
                   false));
-      var request =
-          HttpRequest.newBuilder(URI.create("https://api.razorpay.com/v1/orders"))
-              .header(
-                  "Authorization",
-                  "Basic "
-                      + Base64.getEncoder()
-                          .encodeToString((key + ":" + secret).getBytes(StandardCharsets.UTF_8)))
-              .header("Content-Type", "application/json")
-              .timeout(Duration.ofSeconds(6))
-              .POST(HttpRequest.BodyPublishers.ofString(payload))
-              .build();
-      var result = client.send(request, HttpResponse.BodyHandlers.ofString());
-      if (result.statusCode() / 100 != 2) throw new IOException();
-      JsonNode data = json.readTree(result.body());
       if (!data.path("id").asString().matches("order_[a-zA-Z0-9]+")
           || data.path("amount").asInt() != amount
           || !"INR".equals(data.path("currency").asString())) throw new IOException();
@@ -175,21 +162,26 @@ class Payments {
 
   @PostMapping("/checkout/{id}")
   Object checkout(@CookieValue(defaultValue = "") String sightline, @PathVariable UUID id) {
-    UUID uid = auth.require(sightline).id();
+    UUID uid = auth.buyer(sightline);
     if (mode.equals("DEMO")) throw Problem.invalid("Demo checkout only.");
     return scope.user(
         uid,
         () -> {
+          var items = Reservations.items(db, uid, id);
+          if (mode.equals("UPI") && items.size() > 1)
+            throw Problem.invalid("Manual UPI supports single tickets only.");
           var holds =
               db.queryForList(
                   """
-SELECT show_id,label,price,hold_until FROM seats WHERE hold_id=? AND holder=? AND hold_until>clock_timestamp() FOR UPDATE
+SELECT show_id,label,price,hold_until FROM seats WHERE holder=? AND hold_until>clock_timestamp()
+AND (hold_id=? OR hold_id IN(SELECT token FROM order_items WHERE root=?)) ORDER BY label FOR UPDATE
 """,
+                  uid,
                   id,
-                  uid);
-          if (holds.isEmpty()) throw Problem.conflict("Hold expired. Choose an available seat.");
+                  id);
+          if (holds.size() != items.size()) throw Problem.conflict("Your hold expired.");
           var h = holds.getFirst();
-          int amount = (int) h.get("price") * 100;
+          int amount = holds.stream().mapToInt(x -> (int) x.get("price")).sum() * 100;
           var prev = db.queryForList("SELECT order_id,status,method FROM payments WHERE id=?", id);
           String oid = "";
           if (prev.isEmpty()) {
@@ -201,7 +193,15 @@ SELECT show_id,label,price,hold_until FROM seats WHERE hold_id=? AND holder=? AN
                 id,
                 uid,
                 h.get("show_id"),
-                h.get("label"),
+                "Ground"
+                        .equals(
+                            db.queryForObject(
+                                "SELECT layout FROM shows WHERE id=?",
+                                String.class,
+                                h.get("show_id")))
+                    ? holds.size() + " × General admission"
+                    : String.join(
+                        ", ", holds.stream().map(x -> x.get("label").toString()).toList()),
                 amount,
                 h.get("hold_until"),
                 mode,
@@ -234,7 +234,7 @@ SELECT show_id,label,price,hold_until FROM seats WHERE hold_id=? AND holder=? AN
       @CookieValue(defaultValue = "") String sightline,
       @PathVariable UUID id,
       @RequestBody Reference ref) {
-    UUID uid = auth.require(sightline).id();
+    UUID uid = auth.buyer(sightline);
     if (!mode.equals("UPI") || ref.utr == null || !ref.utr.matches("[0-9]{12}"))
       throw Problem.invalid("Enter your 12-digit bank reference.");
     int n =
@@ -258,7 +258,8 @@ SELECT show_id,label,price,hold_until FROM seats WHERE hold_id=? AND holder=? AN
         () ->
             db.queryForList(
                 """
-SELECT p.id,p.amount,p.status,p.method,p.label,p.expires_at,p.created_at,s.title FROM payments p JOIN shows s ON p.show_id=s.id
+SELECT p.id,p.amount,p.status,p.method,p.label,p.expires_at,p.created_at,s.title,
+ (SELECT string_agg((r.amount/100)::text||' INR '||r.state,', ') FROM refunds r WHERE r.payment_id=p.id) AS refund FROM payments p JOIN shows s ON p.show_id=s.id
 WHERE p.account_id=? ORDER BY p.created_at DESC LIMIT 100
 """,
                 u));
@@ -271,8 +272,9 @@ WHERE p.account_id=? ORDER BY p.created_at DESC LIMIT 100
         () ->
             db.queryForList(
                 """
-SELECT p.id,p.amount,p.status,p.method,p.label,p.expires_at,p.utr,p.provider_id,p.created_at,s.title,a.username
+SELECT p.id,coalesce(r.amount,p.amount) AS amount,p.status,p.method,p.label,p.expires_at,p.utr,p.provider_id,p.created_at,s.title,a.username,r.id AS refund_id,r.state
 FROM payments p JOIN shows s ON s.id=p.show_id JOIN accounts a ON a.id=p.account_id
+LEFT JOIN refunds r ON r.payment_id=p.id AND r.state<>'PROCESSED'
 WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
 """));
   }
@@ -284,6 +286,7 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
       @PathVariable String action) {
     UUID admin = auth.admin(sightline).id();
     if (mode.equals("DEMO")) throw new Problem(403, "Payment handling is disabled.");
+    if (!mode.equals("UPI")) throw Problem.invalid("Use gateway refunds.");
     if (action.equals("approve")) {
       try {
         settle(id, null, admin);
@@ -298,8 +301,8 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
         scope.internal(
             () ->
                 db.update(
-                    "UPDATE payments SET reviewer=?,status=? WHERE id=? AND account_id<>? AND"
-                        + " status=?",
+                    "UPDATE payments SET reviewer=?,status=? WHERE id=? AND method='UPI' AND"
+                        + " account_id<>? AND status=?",
                     admin,
                     refund ? "REFUNDED" : "REJECTED",
                     id,
@@ -324,7 +327,7 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
             UUID uid = (UUID) p.get("account_id");
             if (uid.equals(admin) || !(admin == null ? "RAZORPAY" : "UPI").equals(p.get("method")))
               throw new Problem(403, "Payment cannot be self-approved.");
-            sales.finish(uid, id, true);
+            sales.finishGroup(uid, id, true);
             db.update(
                 "UPDATE payments SET status='PAID',provider_id=?,reviewer=? WHERE id=?",
                 providerId,
@@ -334,20 +337,188 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
           });
     } catch (Problem ex) {
       if (ex.status != 409 && ex.status != 404) throw ex;
-      int rows =
-          scope.internal(
-              () ->
-                  db.update(
-                      "UPDATE payments SET status='REFUND_DUE',provider_id=?,reviewer=? WHERE id=?"
-                          + " AND status=? AND method=? AND account_id IS DISTINCT FROM ?",
-                      providerId,
-                      admin,
-                      id,
-                      expected,
-                      admin == null ? "RAZORPAY" : "UPI",
-                      admin));
-      if (rows == 0) throw ex;
+      scope.internal(
+          () -> {
+            int changed =
+                db.update(
+                    """
+                    UPDATE payments SET status='REFUND_DUE',provider_id=?,reviewer=? WHERE id=?
+                    AND status=? AND method=? AND account_id IS DISTINCT FROM ?
+                    """,
+                    providerId,
+                    admin,
+                    id,
+                    expected,
+                    admin == null ? "RAZORPAY" : "UPI",
+                    admin);
+            if (changed == 0) throw ex;
+            if (admin == null)
+              db.update(
+                  "INSERT INTO refunds(id,payment_id,amount) SELECT id,id,amount FROM payments"
+                      + " WHERE id=?",
+                  id);
+            return true;
+          });
     }
+  }
+
+  record Verification(String payment, String signature) {}
+
+  @PostMapping("/checkout/{id}/verify")
+  void verifyCheckout(
+      @CookieValue(defaultValue = "") String sightline,
+      @PathVariable UUID id,
+      @RequestBody Verification data) {
+    UUID user = auth.buyer(sightline);
+    if (!mode.equals("RAZORPAY")) throw Problem.invalid("Razorpay disabled.");
+    var orders =
+        scope.user(
+            user,
+            () ->
+                db.queryForList(
+                    "SELECT order_id FROM payments WHERE id=? AND account_id=? AND"
+                        + " method='RAZORPAY'",
+                    String.class,
+                    id,
+                    user));
+    if (orders.isEmpty()
+        || data.payment == null
+        || !data.payment.matches("pay_[a-zA-Z0-9]+")
+        || !signed(
+            (orders.getFirst() + "|" + data.payment).getBytes(StandardCharsets.UTF_8),
+            data.signature,
+            secret)) throw new Problem(403, "Invalid checkout proof.");
+    var dataFromProvider = provider("payments/" + data.payment, null);
+    if (!data.payment.equals(dataFromProvider.path("id").asString())
+        || !orders.getFirst().equals(dataFromProvider.path("order_id").asString()))
+      throw Problem.conflict("Payment verification pending.");
+    if (dataFromProvider.path("captured").asBoolean()) capture(dataFromProvider);
+  }
+
+  JsonNode provider(String path, Object body) {
+    try {
+      var request =
+          HttpRequest.newBuilder(URI.create("https://api.razorpay.com/v1/" + path))
+              .header(
+                  "Authorization",
+                  "Basic "
+                      + Base64.getEncoder()
+                          .encodeToString((key + ":" + secret).getBytes(StandardCharsets.UTF_8)))
+              .header("Content-Type", "application/json")
+              .timeout(Duration.ofSeconds(7));
+      if (body != null)
+        request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
+      var response = client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+      if (response.statusCode() / 100 != 2) throw new IOException();
+      return json.readTree(response.body());
+    } catch (Exception ex) {
+      if (ex instanceof InterruptedException) Thread.currentThread().interrupt();
+      throw new Problem(502, "Gateway response unavailable. Check status before retrying.");
+    }
+  }
+
+  @PostMapping("/admin/refunds/{id}")
+  void refund(@CookieValue(defaultValue = "") String sightline, @PathVariable UUID id) {
+    auth.admin(sightline);
+    submit(id);
+  }
+
+  // Claim once before the network call. Never retry a transfer with an ambiguous outcome.
+  void submit(UUID id) {
+    if (!mode.equals("RAZORPAY")) throw Problem.invalid("Gateway disabled.");
+    var rows =
+        scope.internal(
+            () ->
+                db.queryForList(
+                    """
+                    UPDATE refunds r SET state='SUBMITTING', updated_at=now()
+                    FROM payments p WHERE r.id=? AND r.state='DUE' AND r.payment_id=p.id
+                    AND p.method='RAZORPAY' AND p.provider_id IS NOT NULL
+                    RETURNING p.provider_id,r.amount
+                    """,
+                    id));
+    if (rows.isEmpty()) throw Problem.conflict("Refund already submitted or unavailable.");
+    var row = rows.getFirst();
+    try {
+      String providerId = (String) row.get("provider_id");
+      if (!providerId.matches("pay_[A-Za-z0-9]+")) throw Problem.invalid("Invalid payment.");
+      var response =
+          provider(
+              "payments/" + providerId + "/refund",
+              Map.of(
+                  "amount",
+                  row.get("amount"),
+                  "receipt",
+                  id.toString(),
+                  "notes",
+                  Map.of("request_id", id.toString())));
+      recordRefund(response, id);
+    } catch (RuntimeException ex) {
+      scope.internal(
+          () ->
+              db.update(
+                  "UPDATE refunds SET state='RECONCILE',updated_at=now() WHERE id=? AND"
+                      + " state='SUBMITTING'",
+                  id));
+      throw ex;
+    }
+  }
+
+  void recordRefund(JsonNode node, UUID expected) {
+    String rid = node.path("id").asString(""), payment = node.path("payment_id").asString("");
+    String reference = node.path("receipt").asString("");
+    if (reference.isEmpty()) reference = node.path("notes").path("request_id").asString("");
+    if (!rid.matches("rfnd_[a-zA-Z0-9]+")
+        || !payment.matches("pay_[a-zA-Z0-9]+")
+        || !"INR".equals(node.path("currency").asString(""))
+        || !node.path("amount").isIntegralNumber())
+      throw Problem.invalid("Invalid refund details.");
+    if (expected != null && !reference.isEmpty() && !expected.toString().equals(reference))
+      throw Problem.invalid("Refund reference mismatch.");
+    String keyId = expected == null ? reference : expected.toString();
+    String state =
+        switch (node.path("status").asString("")) {
+          case "processed" -> "PROCESSED";
+          case "failed" -> "FAILED";
+          case "pending", "created" -> "PENDING";
+          default -> throw Problem.invalid("Unknown refund state.");
+        };
+    scope.internal(
+        () -> {
+          var rows =
+              db.queryForList(
+                  "SELECT id,amount FROM payments WHERE provider_id=? AND method='RAZORPAY' FOR"
+                      + " UPDATE",
+                  payment);
+          if (rows.isEmpty()) throw Problem.invalid("Unknown payment.");
+          UUID pid = (UUID) rows.getFirst().get("id");
+          var matched =
+              db.queryForList(
+                  """
+UPDATE refunds SET receipt=?, state=CASE WHEN state='PROCESSED' OR state='FAILED' AND ?='PENDING' THEN state ELSE ? END,updated_at=now()
+WHERE payment_id=? AND amount=? AND (receipt=? OR (receipt IS NULL AND id::text=?))
+AND state<>'DUE' RETURNING id
+""",
+                  UUID.class,
+                  rid,
+                  state,
+                  state,
+                  pid,
+                  node.path("amount").asLong(),
+                  rid,
+                  keyId);
+          if (matched.size() != 1 || expected != null && !expected.equals(matched.getFirst()))
+            throw Problem.invalid("Refund mismatch.");
+          db.update(
+              """
+UPDATE payments SET status=CASE WHEN amount=(SELECT sum(amount) FROM refunds WHERE payment_id=? AND state='PROCESSED') THEN 'REFUNDED'
+WHEN EXISTS(SELECT FROM refunds WHERE payment_id=? AND state<>'PROCESSED') THEN 'REFUND_DUE' ELSE 'PAID' END WHERE id=?
+""",
+              pid,
+              pid,
+              pid);
+          return true;
+        });
   }
 
   static boolean signed(byte[] payload, String signature, String secret) {
@@ -374,9 +545,18 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
     } catch (RuntimeException e) {
       throw Problem.invalid("Invalid event.");
     }
-    if (!List.of("payment.captured", "order.paid").contains(root.path("event").asString())) return;
-    var p = root.path("payload").path("payment").path("entity");
-    String order = p.path("order_id").asString(), provider = p.path("id").asString();
+    if (root == null || !root.isObject()) throw Problem.invalid("Invalid event.");
+    if (root.path("event").asString("").startsWith("refund.")) {
+      recordRefund(root.path("payload").path("refund").path("entity"), null);
+      return;
+    }
+    if (!List.of("payment.captured", "order.paid").contains(root.path("event").asString("")))
+      return;
+    capture(root.path("payload").path("payment").path("entity"));
+  }
+
+  void capture(JsonNode p) {
+    String order = p.path("order_id").asString(""), provider = p.path("id").asString("");
     if (!p.path("captured").asBoolean()
         || !"captured".equals(p.path("status").asString())
         || !"INR".equals(p.path("currency").asString())

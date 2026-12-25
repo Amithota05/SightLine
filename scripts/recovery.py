@@ -18,8 +18,9 @@ def pause(service):
 
 def run():
     a,b=client(),client()
-    register(a)
-    register(b)
+    assert a("config")["payment"]=="DEMO"
+    user=register(a)
+    second=register(b)
     e=next(s for s in a("events") if s["id"]==14)
     seat=next(s for s in a("events/14/seats")["seats"] if s["state"]=="open")
     d=dict(showId=14,label=seat["label"],revision=e["revision"])
@@ -30,6 +31,18 @@ def run():
     time.sleep(2)
     assert a("holds")[0]["id"]==hold
     print("PASS: PostgreSQL kept the seat exclusive during the Redis interruption")
+    compose("restart","app")
+    for attempt in range(60):
+        try:
+            a=client()
+            break
+        except OSError:
+            time.sleep(1)
+    else:
+        raise AssertionError("Application did not restart")
+    a("login",user)
+    assert a("holds")[0]["id"]==hold
+    print("PASS: hold restored after application restart")
     with pause("kafka"):
         path="holds/"+hold+"/confirm"
         assert a(path,{})==a(path,{})
@@ -42,6 +55,9 @@ def run():
         time.sleep(1)
     assert len(a("notifications"))==1
     a("bookings/"+hold+"/cancel",{})
+    # The old browser CSRF session ended when the application restarted.
+    b=client()
+    b("login",second)
     token=b("holds",d)["id"]
     b("holds/"+token,method="DELETE")
     print("PASS: confirmed while Kafka paused, delivered after recovery, seat available after cancellation")
