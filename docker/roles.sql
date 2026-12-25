@@ -1,0 +1,4 @@
+\set ON_ERROR_STOP on
+\getenv application_password DB_PASSWORD
+CREATE ROLE sightline LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD :'application_password';
+GRANT USAGE, CREATE ON SCHEMA public TO sightline;

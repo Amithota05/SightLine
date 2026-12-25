@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en-IN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Explore concerts, movies, comedy and workshops across Indian cities. Preview your seat, reserve a ticket and manage bookings with Sightline."
+    />
+    <title>Sightline · Discover events</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <link
+      rel="preload"
+      href="/fonts/manrope.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <script defer src="/view.js"></script>
+    <script defer src="/main.js"></script>
+    <script defer src="/booking.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <nav class="wrap" aria-label="Primary navigation">
+        <a class="brand" href="#home"
+          ><img src="/mark.svg" width="37" height="37" alt="" />Sightline</a
+        >
+        <button id="city"></button>
+        <label class="search"
+          ><svg><use href="/icons.svg#search" /></svg
+          ><input
+            id="query"
+            aria-label="Search events, venues and cities"
+            type="search"
+            maxlength="80"
+            placeholder="Search events, venues or cities"
+        /></label>
+        <button id="tickets">
+          <svg><use href="/icons.svg#ticket" /></svg>My tickets
+        </button>
+        <button id="bell" class="square" aria-label="Notifications">
+          <svg><use href="/icons.svg#bell" /></svg><i hidden></i>
+        </button>
+        <button id="profile" class="dark">Sign in</button>
+        <button id="menu" class="square" aria-label="Open menu">
+          <svg><use href="/icons.svg#menu" /></svg>
+        </button>
+      </nav>
+    </header>
+    <main class="wrap" id="main"><p role="status">Loading events…</p></main>
+    <footer>
+      <div class="wrap">
+        <div class="between">
+          <a class="brand" href="#home"
+            ><img src="/mark.svg" width="32" height="32" alt="" />Sightline</a
+          >
+          <div class="links">
+            <a href="#home">Explore</a><a href="#saved">Saved</a
+            ><a href="#tickets">My tickets</a
+            ><a href="#help">Help &amp; contact</a
+            ><a href="#privacy">Privacy</a>
+          </div>
+        </div>
+        <div class="between fine">
+          <span id="copyright"></span><span id="mode"></span>
+        </div>
+      </div>
+    </footer>
+    <div id="toast" role="status" hidden></div>
+    <dialog id="modal">
+      <div class="between">
+        <h2 id="heading"></h2>
+        <button id="close" class="square" aria-label="Close">
+          <svg><use href="/icons.svg#x" /></svg>
+        </button>
+      </div>
+      <div id="content"></div>
+      <p id="error" class="bad" role="alert"></p>
+    </dialog>
+    <template id="auth">
+      <form id="account">
+        <label id="uname"
+          >Username<input
+            name="username"
+            maxlength="24"
+            autocomplete="username" /><small></small
+        ></label>
+        <label
+          >Email<input
+            name="email"
+            type="email"
+            maxlength="254"
+            autocomplete="email"
+            required /><small></small
+        ></label>
+        <label
+          >Password<input
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required /><small></small
+        ></label>
+        <label id="match"
+          >Confirm password<input
+            name="confirm"
+            type="password"
+            autocomplete="new-password" /><small></small
+        ></label>
+        <label id="otp"
+          >Authenticator code <small>if enabled</small
+          ><input
+            name="otp"
+            inputmode="numeric"
+            autocomplete="one-time-code"
+            maxlength="6"
+        /></label>
+        <button id="forgot" type="button" class="link">Forgot password?</button>
+        <button class="primary" id="submit"></button>
+        <button type="button" class="link" id="switch"></button>
+      </form>
+    </template>
+  </body>
+</html>

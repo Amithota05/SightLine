@@ -1,0 +1,15 @@
+target/
+.env
+.env.*
+!.env.example
+*.log
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
+private/*
+!private/.gitkeep
+**/__pycache__/
+node_modules/
+*.map

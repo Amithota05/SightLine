@@ -1,0 +1,67 @@
+name: Verify Sightline
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: sightline
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["127.0.0.1:5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d sightline" --health-interval 4s
+          --health-timeout 4s --health-retries 15
+      redis:
+        image: redis:7.4-alpine
+        ports: ["127.0.0.1:6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s
+          --health-timeout 4s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run database tests as a role subject to RLS
+        run: |
+          python3 scripts/setup.py
+          set -a
+          source .env
+          set +a
+          psql -h 127.0.0.1 -U postgres -d sightline -v ON_ERROR_STOP=1 -f docker/roles.sql
+          psql -h 127.0.0.1 -U postgres -d sightline -c 'GRANT CREATE ON DATABASE sightline TO sightline'
+          mvn -B -ntp verify
+        env:
+          RUN_INTEGRATION: 'true'
+      - run: |
+          for js in src/main/resources/static/*.js; do node --check "$js"; done
+          docker compose --profile load config -q
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 scripts/setup.py
+          docker compose up --build -d
+      - name: Run API and browser smoke tests
+        run: |
+          set -a
+          source .env
+          set +a
+          curl -fsS --retry 40 --retry-delay 3 --retry-all-errors http://127.0.0.1:8080/api/events > /dev/null
+          python3 scripts/smoke.py
+          python3 -m pip install playwright
+          python3 -m playwright install chromium
+          python3 scripts/browser.py
+      - if: failure()
+        run: docker compose logs --tail=100 app kafka
+      - if: always()
+        run: docker compose down
