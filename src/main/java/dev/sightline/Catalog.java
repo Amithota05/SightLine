@@ -217,6 +217,38 @@ OR EXISTS(SELECT FROM payments WHERE show_id=? AND status IN ('PENDING','REVIEW'
     cache.forget("map:" + id);
   }
 
+  record Price(int price, int edition) {}
+
+  @PostMapping("/admin/events/{id}/price")
+  void price(
+      @CookieValue(defaultValue = "") String sightline,
+      @PathVariable int id,
+      @RequestBody Price input) {
+    accounts.admin(sightline);
+    if (input.price < 1 || input.price > 99000)
+      throw Problem.invalid("Use a base price from 1 to 99000.");
+    scope.internal(
+        () -> {
+          var event =
+              db.queryForList(
+                  "SELECT base_price FROM shows WHERE id=? AND edition=? AND NOT archived AND"
+                      + " starts_at>now() FOR UPDATE",
+                  Integer.class,
+                  id,
+                  input.edition);
+          if (event.isEmpty()) throw Problem.conflict("Refresh the event first.");
+          if (db.queryForObject(
+              "SELECT EXISTS(SELECT FROM seats WHERE show_id=? AND hold_until>clock_timestamp())",
+              Boolean.class,
+              id)) throw Problem.conflict("Wait for active holds to finish before repricing.");
+          db.update(
+              "UPDATE seats SET price=price+? WHERE show_id=?", input.price - event.getFirst(), id);
+          return db.update(
+              "UPDATE shows SET base_price=?,edition=edition+1 WHERE id=?", input.price, id);
+        });
+    cache.forget("map:" + id);
+  }
+
   @GetMapping("/admin/stats")
   Object stats(@CookieValue(defaultValue = "") String sightline) {
     accounts.admin(sightline);

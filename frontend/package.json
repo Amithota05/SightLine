@@ -2,9 +2,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "esbuild hall.js --bundle --format=esm --minify --outfile=../src/main/resources/static/vendor/hall.js"
+    "build": "esbuild hall.js --bundle --format=esm --minify --outfile=../src/main/resources/static/vendor/hall.js && esbuild scan.js --bundle --minify --format=esm --outfile=../src/main/resources/static/vendor/scan.js"
   },
   "dependencies": {
+    "jsqr": "1.4.0",
     "three": "0.188.0"
   },
   "devDependencies": {

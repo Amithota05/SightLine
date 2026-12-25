@@ -46,25 +46,25 @@ class Api {
 
   @GetMapping("/holds")
   Object holds(@CookieValue(defaultValue = "") String sightline) {
-    return sales.current(accounts.require(sightline).id());
+    return sales.groups(accounts.require(sightline).id());
   }
 
   @PostMapping("/holds")
   Object hold(
-      @CookieValue(defaultValue = "") String sightline, @RequestBody Reservations.Choice choice) {
-    return sales.hold(accounts.require(sightline).id(), choice);
+      @CookieValue(defaultValue = "") String sightline, @RequestBody Reservations.Basket choice) {
+    return sales.holdGroup(accounts.buyer(sightline), choice);
   }
 
   @PostMapping("/holds/{id}/confirm")
   Object confirm(@CookieValue(defaultValue = "") String sightline, @PathVariable UUID id) {
-    UUID u = accounts.require(sightline).id();
+    UUID u = accounts.buyer(sightline);
     if (!"DEMO".equals(mode)) throw new Problem(403, "Payment confirmation required.");
-    return sales.finish(u, id, true);
+    return sales.finishGroup(u, id, true);
   }
 
   @DeleteMapping("/holds/{id}")
   void release(@CookieValue(defaultValue = "") String sightline, @PathVariable UUID id) {
-    sales.finish(accounts.require(sightline).id(), id, false);
+    sales.finishGroup(accounts.require(sightline).id(), id, false);
   }
 
   @GetMapping("/bookings")
@@ -113,8 +113,8 @@ class Api {
         u,
         () ->
             db.update(
-                "INSERT INTO saved SELECT ?,id FROM shows WHERE id=? AND NOT archived AND starts_at>now() ON"
-                    + " CONFLICT DO NOTHING",
+                "INSERT INTO saved SELECT ?,id FROM shows WHERE id=? AND NOT archived AND"
+                    + " starts_at>now() ON CONFLICT DO NOTHING",
                 u,
                 id));
   }

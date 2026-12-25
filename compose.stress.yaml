@@ -1,0 +1,40 @@
+name: sightline-stress
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sightline
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run setup first}
+      DB_PASSWORD: ${DB_PASSWORD:?Run setup first}
+    volumes:
+      - ./docker/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - ./docker/stress.sql:/docker-entrypoint-initdb.d/02-stress.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -h 127.0.0.1 -U postgres -d sightline"]
+      interval: 3s
+      retries: 25
+  redis:
+    image: redis:7.4-alpine
+    healthcheck:
+      test: ["CMD","redis-cli","ping"]
+      interval: 3s
+      retries: 15
+  stress:
+    image: maven:3.9.11-eclipse-temurin-21
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    working_dir: /project
+    volumes:
+      - ./src:/project/src:ro
+      - ./pom.xml:/project/pom.xml:ro
+      - dependencies:/root/.m2
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/sightline
+      DB_PASSWORD: ${DB_PASSWORD:?Run setup first}
+      REDIS_HOST: redis
+      MFA_KEY: ${MFA_KEY:?Run setup first}
+      RUN_STRESS: "true"
+    command: ["mvn","-B","-ntp","-Dtest=BookingStressTest","test"]
+volumes:
+  dependencies:

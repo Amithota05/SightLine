@@ -406,6 +406,13 @@ class Accounts {
     }
   }
 
+  UUID buyer(String token) {
+    User user = require(token);
+    if (!"CUSTOMER".equals(user.role))
+      throw new Problem(403, "Bookings require a customer account.");
+    return user.id;
+  }
+
   User admin(String token) {
     User u = require(token);
     if (!"ADMIN".equals(u.role) || !u.mfa)

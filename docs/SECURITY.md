@@ -17,7 +17,7 @@ This is an implementation review with local functional checks. It is not a penet
 | 11 | CORS | Same-origin browser access. No wildcard credentials or CORS grants. Preflight requests are denied. PUBLIC_URL defines the trusted origin for writes. |
 | 12 | Browser storage | HTTP-only SameSite Strict session cookies. No localStorage or sessionStorage credentials. Email codes stay out of URLs. Set SECURE_COOKIE=true behind HTTPS. |
 | 13 | Permissions | The registration model cannot assign a role. Admin handlers check the database role and MFA enrollment. Approval of one's own deposit is blocked. |
-| 14 | PostgreSQL RLS | ENABLE and FORCE RLS on bookings, tickets, saved, notifications, payment preferences and payments. The app rejects a superuser or BYPASSRLS connection. A separate test checked ownership, no-context isolation and forbidden inserts. |
+| 14 | PostgreSQL RLS | ENABLE and FORCE RLS on bookings, tickets, saved, notifications, payment preferences, order items, refunds and payments. The app rejects a superuser or BYPASSRLS connection. A separate test checked ownership, no-context isolation and forbidden inserts. |
 | 15 | Webhooks | HMAC-SHA256 over the unchanged body, constant-time comparison, order, INR, amount and capture checks, duplicate handling and refund review. Local tests used signed fixtures. |
 | 16 | SSRF | No remote image import, client-controlled redirect or user-chosen outbound API host. The order client uses a fixed HTTPS endpoint with redirects disabled. SMTP and public URLs are deployment settings. |
 | 17 | Source maps | Frontend bundle built without source maps. No map files ship. Map requests are rejected. |
@@ -27,7 +27,7 @@ This is an implementation review with local functional checks. It is not a penet
 
 ## What the dependency checks covered
 
-The final OSV query matched no known advisories in the 82 Maven coordinates selected from the executable JAR. The npm audit of the frontend lockfile also returned zero matches during this run. These are snapshots. They exclude operating systems, Docker images, test-only Java dependencies, the hosted checkout script and future disclosures. The OSV script sends package names and versions only. It assumes a standard Maven repository path.
+The final OSV query matched no known advisories in the 98 Maven coordinates selected from the executable JAR. The npm audit of the frontend lockfile also returned zero matches during this run. These are snapshots. They exclude operating systems, Docker images, test-only Java dependencies, the hosted checkout script and future disclosures. The OSV script sends package names and versions only. It assumes a standard Maven repository path.
 
 ```powershell
 mvn package dependency:build-classpath "-Dmdep.outputFile=target/cp.txt"

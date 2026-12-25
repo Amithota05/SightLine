@@ -4,6 +4,7 @@ function Invoke-DrillCompose {
     docker compose -p sightline-drill @args
     if ($LASTEXITCODE -ne 0) { throw "Docker Compose failed." }
 }
+$env:PAYMENT_MODE = "DEMO"
 $env:APP_PORT = "8188"
 $env:PUBLIC_URL = "http://localhost:8188"
 $env:SMTP_HOST = "mailpit"

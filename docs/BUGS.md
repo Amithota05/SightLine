@@ -57,7 +57,7 @@ The separate Redis and Kafka outage drills were run on version 1. Version 2 also
 
 ## Remaining limitations
 
-- Live merchant checkout, actual bank settlement, provider callback delivery and real refunds were not exercised. The admin refund action records a completed external transfer. The customer support inbox and phone must be configured by the organizer.
+- Live merchant checkout, actual bank settlement, provider callback delivery and real refunds were not exercised. Razorpay refunds require admin submission. Reconcile ambiguous transfers manually. The customer support inbox and phone must be configured by the organizer.
 - Hosted orders can outlive a seat lease. A correctly matched late capture goes to refund review. Unmatched payments and reports without a reference require manual reconciliation.
 - The generated admin email is for local testing. A lost MFA device requires access to a protected backup. There is no self-service MFA bypass. 
 - If the local catalog ages out, the admin can publish new dates as new events. All event types use the same fictional seat map. There is no gate-scanning hardware integration.
@@ -68,7 +68,7 @@ The separate Redis and Kafka outage drills were run on version 1. Version 2 also
 - Availability hints intentionally reveal whether a username or email is registered. The IP limiter falls back to per-process counters during Redis outages. Use fictitious data. A public deployment should revisit this disclosure, review previously unverified accounts, harden request limits and provide an audited recovery procedure for lost authenticators.
 - Local Compose uses HTTP on loopback and plaintext internal networking. Public use requires TLS, secure cookies, managed secrets, service authentication and infrastructure hardening.
 - One Kafka broker and one PostgreSQL instance are single points of failure. The outbox retries transient publication failures. Permanent broker data loss after acknowledgement, failover, backups and multi-region recovery have not been tested.
-- The outbox relay publishes serially and the reschedule transaction touches every active booking. Scale testing is needed for larger venues. Stadium maps represent a stand and previews use simulated geometry. Notification and outbox history need retention policies for sustained operation.
+- The outbox relay publishes serially and the reschedule transaction touches every active booking. Scale testing is needed for larger venues. Stadium maps use circular sections and previews use simulated geometry. Notification and outbox history need retention policies for sustained operation.
 - The test suite covers the listed scenarios. It cannot prove universal consistency, guarantee zero defects or establish a production service level.
 
 ## Version 2.6 review
@@ -83,3 +83,12 @@ The separate Redis and Kafka outage drills were run on version 1. Version 2 also
 | Extra cinema showtimes could overlap | Check screen and duration in one transaction under a venue lock | Duplicate slot rejected |
 | Cross-account payment reference deletion | Owner predicate and PostgreSQL policy on preferences | Other account received 404 |
 | Tests requested a second reset during cooldown | Use an independent enrolled fixture | Repeated HTTP smoke tests passed with cooldown intact |
+
+## 2.10 regression review
+
+- A mobile SVG inherited the small navigation icon height. The stadium now uses its own sizing and a section selector.
+- A foreign order returned a different error from a missing hold. Both now return 404.
+- A scan racing cancellation could invalidate an admitted ticket. The writes now serialize on the ticket row.
+- An ongoing show disappeared from discovery at its start time. The organizer can access its gate until the scheduled end.
+- Concurrent price changes could invalidate a displayed total. An edition check and an exclusive show lock protect the price update. The organizer cannot change a price during a live hold.
+- The gate checks the event, revision, cancellation and admission state. QR images act as bearer passes. The first valid scan wins even if someone copied the code. No identity check or configurable gate opening time is included.

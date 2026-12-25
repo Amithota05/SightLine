@@ -44,6 +44,10 @@ async function render(scroll = true) {
     return;
   }
   if (route === "seats" && e) {
+    if (user?.role === "ADMIN") {
+      go("event/" + id);
+      return;
+    }
     title(
       (e.layout === "Ground" ? "Admission for " : "Choose seats for ") +
         e.title,
@@ -96,13 +100,15 @@ async function render(scroll = true) {
     return;
   }
   if (route === "admin" && user.role === "ADMIN") {
-    const [stats, payments, list] = await Promise.all([
+    const [stats, payments, live, list] = await Promise.all([
       api("admin/stats"),
       api("admin/payments"),
+      api("admin/ongoing"),
       api("events"),
     ]);
     if (n === serial) {
       events = list;
+      ongoing = live;
       main.innerHTML = adminPage(stats, payments);
       $("#adminSearch").oninput = filterAdmin;
       filterAdmin();
@@ -115,9 +121,9 @@ async function render(scroll = true) {
   }
   if (route === "help") {
     main.innerHTML = `<section class="box copy"><h1>Help & contact</h1>
-  <h3>Where is my ticket?</h3><p>Once confirmed, your booking appears in My tickets. Demo checkout does not collect money.</p>
+  <h3>Where is my ticket?</h3><p>Each confirmed ticket appears in My tickets with its own QR and print option. Check your inbox for the attached pass.</p>
   <h3>Can I cancel?</h3><p>Open My tickets before the show starts and choose Cancel my ticket. Confirm the cancellation in the dialog.</p>
-  <h3>What if the date changes?</h3><p>Your seat stays the same. We replace your ticket and send an update to your notifications.</p>
+  <h3>What if the date changes?</h3><p>Your seat stays the same. We email a replacement and invalidate the old QR code.</p>
   <h3>Contact the organizer</h3><div class="actions">${/^[+0-9 ()-]+$/.test(cfg.phone) ? `<a class="outline" href="tel:${cfg.phone.replace(/[^+0-9]/g, "")}">${icon("phone")}${esc(cfg.phone)}</a>` : ""}${/^[\w.%+-]+@[\w.-]+\.\w+$/.test(cfg.email) ? `<a class="outline" href="mailto:${esc(cfg.email)}">${icon("mail")}${esc(cfg.email)}</a>` : ""}${!cfg.phone && !cfg.email ? "The organizer has not published contact details." : ""}</div></section>`;
     return;
   }
@@ -269,8 +275,7 @@ async function act(b) {
       return;
     case "pick":
       if (!lease && !busy) {
-        selected = arg;
-        drawSeats();
+        selectSeat(arg);
         if (innerWidth < 850)
           $("#summary").scrollIntoView({ block: "nearest" });
       }
@@ -322,8 +327,49 @@ async function act(b) {
       );
     }
     case "print":
-      window.print();
+      return printPass(arg);
+    case "pass": {
+      const src = $("#ticket-" + arg + " .printPass").src;
+      openPanel("pass", "Admit one", true);
+      content.innerHTML = `<img class="digital" src="${esc(src)}" alt="QR admission pass"><a class="outline" href="${esc(src)}" download="Sightline-ticket.png">Save ticket</a>`;
       return;
+    }
+    case "gate":
+      return gate(id);
+    case "price": {
+      const e = events.find((x) => x.id === id);
+      return formPanel(
+        "Edit ticket price",
+        field(
+          "price",
+          "Base price in rupees",
+          "number",
+          e.base_price,
+          'required min="1" max="99000"',
+        ) +
+          "<p>Tier differences and confirmed bookings stay unchanged. Live holds block price edits.</p>",
+        "Save price",
+        async (d) => {
+          await api("admin/events/" + id + "/price", {
+            price: Number(d.price),
+            edition: e.edition,
+          });
+          events = await api("events");
+          await render(false);
+          notice("Price updated.");
+        },
+      );
+    }
+    case "refund":
+      return ask(
+        "Submit refund?",
+        "Send this amount back through Razorpay. Check the payment and amount before continuing.",
+        async () => {
+          await api("admin/refunds/" + arg, {});
+          await render(false);
+          notice("Refund submitted. Check the provider status.");
+        },
+      );
     case "export":
       return exportSales();
     case "add":

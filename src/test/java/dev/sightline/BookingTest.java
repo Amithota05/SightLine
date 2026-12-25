@@ -24,6 +24,7 @@ import org.springframework.test.annotation.DirtiesContext;
 @SpringBootTest(
     properties = {
       "spring.data.redis.database=14",
+      "TICKET_POLL_MS=86400000",
       "spring.flyway.schemas=sightline_test",
       "spring.datasource.hikari.connection-init-sql=SET search_path TO sightline_test",
       "logging.level.org.apache.kafka=WARN",
@@ -526,5 +527,197 @@ class BookingTest {
             () ->
                 db.queryForObject(
                     "SELECT status FROM payments WHERE id=?", String.class, lease.id())));
+  }
+
+  @Autowired Admissions admissions;
+
+  @Test
+  void groupRollbackAndRoleChecks() {
+    var customer = account();
+    var other = account();
+    int e = show();
+    var pair = new Basket(e, 1, null, List.of("A2", "A1"), null, null);
+    var locked = sales.hold(other, new Choice(e, "A2", 1));
+    assertThrows(Problem.class, () -> sales.holdGroup(customer, pair));
+    assertTrue(sales.groups(customer).isEmpty());
+    sales.finish(other, locked.id(), false);
+    assertThrows(
+        Problem.class,
+        () -> sales.holdGroup(customer, new Basket(e, 1, null, List.of("A1", "A1"), null, null)));
+    db.update("UPDATE accounts SET role='ADMIN' WHERE id=?", other);
+    assertEquals(403, assertThrows(Problem.class, () -> sales.holdGroup(other, pair)).status);
+    var g = sales.holdGroup(customer, pair);
+    assertEquals(List.of("A1", "A2"), sales.groups(customer).getFirst().labels());
+    assertEquals(
+        404, assertThrows(Problem.class, () -> sales.finishGroup(other, g.id(), true)).status);
+    sales.finishGroup(customer, g.id(), false);
+    assertTrue(sales.groups(customer).isEmpty());
+  }
+
+  @Test
+  void gateAndCancellationHaveOneWinner() throws Exception {
+    var owner = account();
+    var operator = account();
+    int e = show();
+    db.update("UPDATE accounts SET role='ADMIN' WHERE id=?", operator);
+    var g = sales.holdGroup(owner, new Basket(e, 1, null, List.of("A1", "A2"), null, null));
+    sales.finishGroup(owner, g.id(), true);
+    var rows = sales.history(owner);
+    for (int n = 0; n < 2; n++) {
+      UUID ticket = (UUID) rows.get(n).get("ticket_id"), booking = (UUID) rows.get(n).get("id");
+      int wrong = show();
+      assertThrows(
+          Problem.class, () -> admissions.admit(operator, new Admissions.Scan(wrong, ticket)));
+      var start = new CountDownLatch(1);
+      try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+        List<Future<Integer>> results = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+          boolean cancel = n == 1 && i % 2 == 0;
+          results.add(
+              pool.submit(
+                  () -> {
+                    start.await();
+                    try {
+                      if (cancel) sales.cancel(owner, booking);
+                      else admissions.admit(operator, new Admissions.Scan(e, ticket));
+                      return 1;
+                    } catch (Problem p) {
+                      assertEquals(409, p.status);
+                      return 0;
+                    }
+                  }));
+        }
+        start.countDown();
+        int wins = 0;
+        for (var result : results) wins += result.get();
+        assertEquals(1, wins);
+      }
+      assertThrows(Problem.class, () -> sales.cancel(owner, booking));
+    }
+  }
+
+  @Test
+  void checkoutProofAndPartialRefunds() throws Exception {
+    UUID owner = account();
+    int e = show();
+    String cookie = UUID.randomUUID().toString(),
+        key = UUID.randomUUID().toString().replace("-", "");
+    String order = "order_" + key, payment = "pay_" + key;
+    db.update(
+        "INSERT INTO sessions VALUES(?,?,now()+interval '1 minute')",
+        Accounts.digest(cookie),
+        owner);
+    var g = sales.holdGroup(owner, new Basket(e, 1, null, List.of("A1", "A2"), null, null));
+    var gateway =
+        new Payments(
+            accounts, sales, db, json, scope, "RAZORPAY", "rzp_test_fixture", "fixture", key, "") {
+          @Override
+          tools.jackson.databind.JsonNode provider(String path, Object body) {
+            if (path.equals("orders")) {
+              assertEquals(139800, ((Map<?, ?>) body).get("amount"));
+              return json.valueToTree(Map.of("amount", 139800, "currency", "INR", "id", order));
+            }
+            if (path.equals("payments/" + payment))
+              return json.valueToTree(
+                  Map.of(
+                      "order_id",
+                      order,
+                      "amount",
+                      139800,
+                      "currency",
+                      "INR",
+                      "id",
+                      payment,
+                      "status",
+                      "captured",
+                      "captured",
+                      true));
+            assertEquals("payments/" + payment + "/refund", path);
+            assertEquals(69900, ((Map<?, ?>) body).get("amount"));
+            return json.valueToTree(
+                Map.of(
+                    "amount",
+                    69900,
+                    "currency",
+                    "INR",
+                    "id",
+                    "rfnd_" + key,
+                    "payment_id",
+                    payment,
+                    "status",
+                    "pending",
+                    "receipt",
+                    g.id().toString()));
+          }
+        };
+    gateway.checkout(cookie, g.id());
+    assertThrows(
+        Problem.class,
+        () -> gateway.verifyCheckout(cookie, g.id(), new Payments.Verification(payment, "bad")));
+    assertEquals(0, sales.history(owner).size());
+    var proof =
+        new Payments.Verification(payment, sign((order + "|" + payment).getBytes(), "fixture"));
+    gateway.verifyCheckout(cookie, g.id(), proof);
+    gateway.verifyCheckout(cookie, g.id(), proof);
+    assertEquals(2, sales.history(owner).size());
+    sales.cancel(owner, g.id());
+    gateway.submit(g.id());
+    assertThrows(Problem.class, () -> gateway.submit(g.id()));
+    var raw =
+        json.writeValueAsBytes(
+            Map.of(
+                "event",
+                "refund.processed",
+                "payload",
+                Map.of(
+                    "refund",
+                    Map.of(
+                        "entity",
+                        Map.of(
+                            "amount",
+                            69900,
+                            "currency",
+                            "INR",
+                            "id",
+                            "rfnd_" + key,
+                            "payment_id",
+                            payment,
+                            "status",
+                            "processed",
+                            "receipt",
+                            g.id().toString())))));
+    gateway.webhook(raw, sign(raw, key));
+    gateway.webhook(raw, sign(raw, key));
+    assertEquals(
+        1, count("SELECT count(*) FROM refunds WHERE payment_id=? AND state='PROCESSED'", g.id()));
+    assertEquals(1, count("SELECT count(*) FROM payments WHERE id=? AND status='PAID'", g.id()));
+    assertEquals(
+        1, count("SELECT count(*) FROM bookings WHERE show_id=? AND cancelled_at IS NULL", e));
+  }
+
+  @Test
+  void standingGroupAndStaleRevision() {
+    int e = show();
+    UUID owner = account();
+    db.update("UPDATE shows SET layout='Ground',capacity=8 WHERE id=?", e);
+    db.update(
+        "INSERT INTO seats(show_id,label,price) SELECT ?,'G'||i,699 FROM generate_series(1,6) i",
+        e);
+    assertThrows(Problem.class, () -> sales.holdGroup(owner, new Basket(e, 1, "GA", null, 9, 1)));
+    assertThrows(Problem.class, () -> sales.holdGroup(owner, new Basket(e, 1, "GA", null, 8, 2)));
+    var group = sales.holdGroup(owner, new Basket(e, 1, "GA", null, 8, 1));
+    assertEquals(Collections.nCopies(8, "GA"), group.labels());
+    assertThrows(Problem.class, () -> sales.hold(account(), new Choice(e, "GA", 1)));
+    sales.finishGroup(owner, group.id(), true);
+    assertEquals(8, sales.history(owner).size());
+    UUID original = (UUID) sales.history(owner).getFirst().get("ticket_id");
+    sales.reschedule(e, new Change(Instant.now().plus(Duration.ofDays(6)), 1));
+    assertThrows(Problem.class, () -> admissions.admit(owner, new Admissions.Scan(e, original)));
+    assertEquals(
+        8,
+        count(
+            "SELECT count(*) FROM tickets t JOIN bookings b ON b.id=t.booking_id WHERE b.show_id=?"
+                + " AND t.revoked_at IS NULL AND t.mail_due IS NOT NULL AND t.revision=2",
+            e));
   }
 }

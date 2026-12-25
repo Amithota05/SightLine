@@ -182,9 +182,9 @@ function account() {
         row("wallet", "Payment methods", "methods", "Saved references only")
       : "") +
     row("user", "Edit profile", "edit", user.city || "Choose your home city") +
-    row("ticket", "My tickets", "to:tickets") +
+    (user?.role === "ADMIN" ? "" : row("ticket", "My tickets", "to:tickets")) +
     row("heart", "Saved events", "to:saved") +
-    (cfg.payment === "DEMO"
+    (user.role === "ADMIN" || cfg.payment === "DEMO"
       ? ""
       : row("wallet", "Payments & refunds", "to:payments")) +
     row("bell", "Notifications", "to:inbox") +
@@ -201,7 +201,7 @@ function menu() {
   content.innerHTML =
     row("compass", "Explore events", "to:home") +
     row("map-pin", city || "All cities", "city") +
-    row("ticket", "My tickets", "to:tickets") +
+    (user?.role === "ADMIN" ? "" : row("ticket", "My tickets", "to:tickets")) +
     row("heart", "Saved events", "to:saved") +
     row("bell", "Notifications", "to:inbox") +
     row("user", user ? "My account" : "Sign in", "account") +
@@ -555,7 +555,7 @@ function details(e) {
  <aside class="box"><h1>${esc(e.title)}</h1><p>${icon("calendar-days")}${date(e.starts_at)}</p><p>${icon("map-pin")}${esc(e.venue)}</p><hr><p>Starting from <strong>${money(e.base_price)}</strong></p>
  <p>${e.capacity} ${e.layout === "Ground" ? "standing passes · No assigned seats" : "seats · " + esc(e.layout)}</p>${slots(e)}
  ${user?.role === "ADMIN" ? adminButtons(e) : ""}
- ${nav(e.layout === "Ground" ? "Choose pass" : "Choose seats", "seats/" + e.id, "primary", "arrow-right")}<button data-act="share" class="link">${icon("share-2")} Share event</button></aside></div>
+ ${user?.role === "ADMIN" ? "" : nav(e.layout === "Ground" ? "Choose pass" : "Choose seats", "seats/" + e.id, "primary", "arrow-right")}<button data-act="share" class="link">${icon("share-2")} Share event</button></aside></div>
  ${related.length ? ' <h2 class="section">You might also like</h2>' + grid(related) : ""}`;
 }
 

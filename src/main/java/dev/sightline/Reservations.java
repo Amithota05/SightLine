@@ -161,87 +161,175 @@ FROM seats JOIN shows ON shows.id=show_id WHERE holder=? AND hold_until>clock_ti
         user);
   }
 
-  Lease hold(UUID user, Choice request) {
-    if ("GA".equals(request.label)) {
-      // Allocate an unnumbered pass under a database lock. Concurrent requests skip locked units.
-      Lease pass =
-          scope.internal(
-              () -> {
-                var e = event(request.showId, false);
-                if (e.revision != request.revision)
-                  throw Problem.conflict("Check the updated event.");
-                db.queryForObject(
-                    "SELECT id FROM accounts WHERE id=? FOR UPDATE", UUID.class, user);
-                var ids =
-                    db.queryForList(
-                        """
-SELECT s.label FROM seats s JOIN shows e ON e.id=s.show_id
-WHERE s.show_id=? AND e.layout='Ground' AND (s.hold_until IS NULL OR s.hold_until<=clock_timestamp())
-AND NOT EXISTS(SELECT FROM bookings b WHERE b.show_id=s.show_id AND b.label=s.label AND b.cancelled_at IS NULL)
-LIMIT 1 FOR UPDATE OF s SKIP LOCKED
-""",
-                        String.class,
-                        request.showId);
-                if (ids.isEmpty()) throw Problem.conflict("No passes available.");
-                return reserve(user, new Choice(request.showId, ids.getFirst(), request.revision));
-              });
-      cache.forget(mapKey(request.showId));
-      return new Lease(pass.id, pass.showId, "GA", pass.revision, pass.expiresAt, pass.remainingMs);
-    }
-    if (Boolean.TRUE.equals(
-        db.queryForObject(
-            "SELECT EXISTS(SELECT FROM shows WHERE id=? AND layout='Ground')",
-            Boolean.class,
-            request.showId))) throw Problem.invalid("Choose general admission.");
-    return reserve(user, request);
+  record Basket(
+      int showId,
+      int revision,
+      String label,
+      List<String> labels,
+      Integer quantity,
+      Integer edition) {}
+
+  record Group(
+      UUID id,
+      int showId,
+      String label,
+      List<String> labels,
+      int revision,
+      Instant expiresAt,
+      long remainingMs) {}
+
+  List<Group> groups(UUID user) {
+    return scope.user(
+        user,
+        () -> {
+          var all = current(user);
+          if (all.isEmpty()) return List.of();
+          UUID root =
+              db.queryForObject(
+                  "SELECT coalesce((SELECT root FROM order_items WHERE token=?),?::uuid)",
+                  UUID.class,
+                  all.getFirst().id,
+                  all.getFirst().id);
+          return List.of(group(root, all));
+        });
   }
 
-  private Lease reserve(UUID user, Choice c) {
-    if (c.label == null || !c.label.matches("[A-Z][1-9][0-9]{0,2}") || c.revision < 1)
-      throw Problem.invalid("Invalid seat or event version.");
-    UUID token = UUID.randomUUID();
-    cache.acquire(lock(c), token.toString(), duration);
+  private Group group(UUID id, List<Lease> all) {
+    Lease first = all.getFirst();
+    var labels = all.stream().map(Lease::label).sorted().toList();
+    return new Group(
+        id,
+        first.showId,
+        labels.getFirst(),
+        labels,
+        first.revision,
+        first.expiresAt,
+        first.remainingMs);
+  }
+
+  Group holdGroup(UUID uid, Basket request) {
+    var names =
+        request.labels == null ? List.of(Objects.toString(request.label, "")) : request.labels;
+    boolean ga = names.equals(List.of("GA"));
+    int n = ga && request.quantity != null ? request.quantity : names.size();
+    if (n < 1
+        || n > 8
+        || new HashSet<>(names).size() != names.size()
+        || (!ga
+            && (request.quantity != null && request.quantity != n
+                || names.stream().anyMatch(x -> x == null || !x.matches("[A-Z](?:[1-9]|1[0-2])")))))
+      throw Problem.invalid("Choose one to eight distinct places.");
+    int id = request.showId;
+    var keys = new LinkedHashMap<String, String>();
     try {
       return write(
-          c.showId,
+          id,
           () -> {
-            Show e = event(c.showId, false);
-            if (e.revision != c.revision)
-              throw Problem.conflict("Event rescheduled. Review the new time.");
-            db.queryForObject("SELECT id FROM accounts WHERE id=? FOR UPDATE", UUID.class, user);
-            if (!current(user).isEmpty())
-              throw Problem.conflict("Finish or release your existing hold.");
-            Seat s = seat(c);
-            if (s.active
-                || db.queryForObject(
-                    """
-SELECT EXISTS(SELECT FROM bookings WHERE show_id=? AND label=? AND cancelled_at IS NULL)
+            Show show = event(id, false);
+            var detail = db.queryForMap("SELECT layout,edition FROM shows WHERE id=?", id);
+            if (show.revision != request.revision
+                || request.edition != null && !request.edition.equals(detail.get("edition")))
+              throw Problem.conflict("Show or price changed. Refresh before booking.");
+            if (ga != "Ground".equals(detail.get("layout")))
+              throw Problem.invalid("Incorrect admission type.");
+            if (!"CUSTOMER"
+                .equals(
+                    db.queryForObject(
+                        "SELECT role FROM accounts WHERE id=? FOR UPDATE", String.class, uid)))
+              throw new Problem(403, "Use a customer account for bookings.");
+            if (!current(uid).isEmpty())
+              throw Problem.conflict("Finish or release your current hold.");
+            List<String> labels =
+                ga
+                    ? db.queryForList(
+                        """
+SELECT s.label FROM seats s WHERE s.show_id=? AND (s.hold_until IS NULL OR s.hold_until<=clock_timestamp())
+AND NOT EXISTS(SELECT FROM bookings b WHERE b.show_id=s.show_id AND b.label=s.label AND b.cancelled_at IS NULL)
+ORDER BY s.label LIMIT ? FOR UPDATE SKIP LOCKED
 """,
-                    Boolean.class,
-                    c.showId,
-                    c.label)) throw Problem.conflict("Seat no longer available.");
-            Instant start = now();
-            if (!start.isBefore(e.date)) throw Problem.conflict("Event has started.");
-            Instant expiry = start.plus(duration).isBefore(e.date) ? start.plus(duration) : e.date;
-            db.update(
-                "UPDATE seats SET holder=?,hold_id=?,hold_until=? WHERE show_id=? AND label=?",
-                user,
-                token,
-                java.sql.Timestamp.from(expiry),
-                c.showId,
-                c.label);
-            return new Lease(
-                token,
-                c.showId,
-                c.label,
-                c.revision,
-                expiry,
-                Duration.between(start, expiry).toMillis());
+                        String.class,
+                        id,
+                        n)
+                    : names.stream().sorted().toList();
+            if (labels.size() != n) throw Problem.conflict("Not enough passes left.");
+            Instant start = now(),
+                expiry =
+                    start.plus(duration).isBefore(show.date) ? start.plus(duration) : show.date;
+            var leases = new ArrayList<Lease>();
+            UUID root = UUID.randomUUID();
+            for (String label : labels) {
+              Choice c = new Choice(id, label, request.revision);
+              UUID token = leases.isEmpty() ? root : UUID.randomUUID();
+              cache.acquire(lock(c), token.toString(), duration);
+              keys.put(lock(c), token.toString());
+              Seat spot = seat(c);
+              if (spot.active
+                  || db.queryForObject(
+                      "SELECT EXISTS(SELECT FROM bookings WHERE show_id=? AND label=? AND"
+                          + " cancelled_at IS NULL)",
+                      Boolean.class,
+                      id,
+                      label)) throw Problem.conflict("A selected place is no longer available.");
+              db.update(
+                  "UPDATE seats SET holder=?,hold_id=?,hold_until=? WHERE show_id=? AND label=?",
+                  uid,
+                  token,
+                  java.sql.Timestamp.from(expiry),
+                  id,
+                  label);
+              db.update(
+                  "INSERT INTO order_items(token,root,account_id,position,expires_at)"
+                      + " VALUES(?,?,?,?,?)",
+                  token,
+                  root,
+                  uid,
+                  leases.size(),
+                  java.sql.Timestamp.from(expiry));
+              leases.add(
+                  new Lease(
+                      token,
+                      id,
+                      ga ? "GA" : label,
+                      show.revision,
+                      expiry,
+                      Duration.between(start, expiry).toMillis()));
+            }
+            if (!now().isBefore(expiry)) throw Problem.conflict("Event or hold has ended.");
+            return group(root, leases);
           });
-    } catch (RuntimeException ex) {
-      cache.release(lock(c), token.toString());
-      throw ex;
+    } catch (RuntimeException error) {
+      keys.forEach(cache::release);
+      throw error;
     }
+  }
+
+  static List<UUID> items(JdbcTemplate db, UUID uid, UUID id) {
+    var items =
+        db.queryForList(
+            "SELECT token FROM order_items WHERE root=? AND account_id=? ORDER BY position",
+            UUID.class,
+            id,
+            uid);
+    if (!items.isEmpty()) return items;
+    if (db.queryForObject(
+        "SELECT EXISTS(SELECT FROM order_items WHERE token=?)", Boolean.class, id))
+      throw new Problem(404, "Hold or ticket no longer available.");
+    return List.of(id);
+  }
+
+  Receipt finishGroup(UUID uid, UUID root, boolean confirm) {
+    return scope.internal(
+        () -> {
+          var tokens = items(db, uid, root);
+          for (UUID token : tokens) finish(uid, token, confirm);
+          return new Receipt(root);
+        });
+  }
+
+  Lease hold(UUID uid, Choice choice) {
+    var g =
+        holdGroup(uid, new Basket(choice.showId, choice.revision, choice.label, null, null, null));
+    return new Lease(g.id, g.showId, g.label, g.revision, g.expiresAt, g.remainingMs);
   }
 
   private String ticketLabel(Choice choice) {
@@ -325,7 +413,7 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
 
   private void issue(UUID id, Show e) {
     db.update(
-        "INSERT INTO tickets(booking_id,starts_at,revision) VALUES (?,?,?)",
+        "INSERT INTO tickets(booking_id,starts_at,revision,mail_due) VALUES (?,?,?,now())",
         id,
         java.sql.Timestamp.from(e.date),
         e.revision);
@@ -349,6 +437,14 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
           Show e = event(c.showId, false);
           seat(c);
           if (!now().isBefore(e.date)) throw Problem.conflict("Cancellation closed.");
+          db.queryForList(
+              "SELECT ticket_id FROM tickets WHERE booking_id=? AND revoked_at IS NULL FOR UPDATE",
+              UUID.class,
+              id);
+          if (db.queryForObject(
+              "SELECT EXISTS(SELECT FROM tickets WHERE booking_id=? AND scanned_at IS NOT NULL)",
+              Boolean.class,
+              id)) throw Problem.conflict("Checked-in tickets cannot be cancelled.");
           int changed =
               db.update(
                   """
@@ -359,7 +455,22 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
                   user);
           if (changed == 0) throw Problem.conflict("No active booking.");
           revoke(id);
-          db.update("UPDATE payments SET status='REFUND_DUE' WHERE id=? AND status='PAID'", id);
+          UUID payment =
+              db.queryForObject(
+                  "SELECT coalesce((SELECT root FROM order_items WHERE token=?),?::uuid)",
+                  UUID.class,
+                  id,
+                  id);
+          db.update(
+              """
+              INSERT INTO refunds(id,payment_id,amount)
+              SELECT b.id,p.id,b.price*100 FROM bookings b JOIN payments p ON p.id=?
+              WHERE b.id=? AND p.status IN ('PAID','REFUND_DUE') AND p.method='RAZORPAY'
+              """,
+              payment,
+              id);
+          db.update(
+              "UPDATE payments SET status='REFUND_DUE' WHERE id=? AND status='PAID'", payment);
           notify(id, "CANCELLED", e.title + " · " + ticketLabel(c) + " cancelled.");
           return true;
         });
@@ -381,6 +492,11 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
               || date.isAfter(now.plus(Duration.ofDays(3650))))
             throw Problem.invalid(
                 "Choose a different future date within ten years for an upcoming event.");
+          if (db.queryForObject(
+              "SELECT EXISTS(SELECT FROM tickets t JOIN bookings b ON t.booking_id=b.id WHERE"
+                  + " b.show_id=? AND t.scanned_at IS NOT NULL)",
+              Boolean.class,
+              showId)) throw Problem.conflict("Admissions have begun.");
           Catalog.checkTime(db, showId, date);
           Show next = new Show(old.title, old.revision + 1, date);
           db.update(
@@ -423,7 +539,7 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
     return db.queryForList(
         """
 SELECT b.id,CASE WHEN e.layout='Ground' THEN 'GA' ELSE b.label END AS label,b.price,b.cancelled_at,b.show_id,e.layout,e.title,e.venue,e.poster,
-       t.ticket_id,t.starts_at,t.revision,(t.starts_at>now()) AS upcoming
+       t.ticket_id,t.scanned_at,t.emailed_at,t.starts_at,t.revision,(t.starts_at>now()) AS upcoming
 FROM bookings b JOIN shows e ON e.id=b.show_id
 JOIN LATERAL (SELECT * FROM tickets WHERE booking_id=b.id ORDER BY revision DESC LIMIT 1) t ON true
 WHERE b.account_id=? ORDER BY b.booked_at DESC

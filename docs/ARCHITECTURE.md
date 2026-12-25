@@ -52,7 +52,13 @@ All paths below are relative to `/api`. First GET /api/csrf and keep the returne
 | DELETE /admin/events/{id} | Archive one unused show. Pass revision and edition in the query string |
 | GET /me · POST /logout | Read or revoke the current session |
 | GET /holds | Restore the account's live lease and remaining milliseconds |
-| POST /holds | `{"showId":1,"label":"F6","revision":1}` |
+| POST /holds | `{"showId":1,"labels":["F6","F7"],"revision":1,"edition":1}` or use `"labels":["GA"],"quantity":2` for standing passes. The legacy label field still works. |
+| GET /tickets/{booking}/pass | Owner-only ticket PNG |
+| POST /admin/scan | Single check-in using showId and ticketId |
+| GET /admin/ongoing | Shows in progress with active gates |
+| POST /admin/events/{id}/price | Base price in INR and current edition |
+| POST /checkout/{id}/verify | Verify a checkout payment and signature |
+| POST /admin/refunds/{id} | Submit one queued Razorpay refund |
 | DELETE /holds/{id} | Release the current user's hold |
 | POST /holds/{id}/confirm | DEMO only. Confirm once or recover the active booking |
 | GET /bookings | Account history and latest ticket for each booking |
@@ -83,6 +89,6 @@ Expect 400 for invalid input, 401 for missing sessions, 403 for insufficient per
 
 The two aisles follow columns 3 and 9. Rows rise by 19 cm and advance 1.06 m. After a seat click, the optional viewer loads a Three.js auditorium. A perspective camera is positioned at the seat's eye height and aimed at the stage. Dragging changes camera yaw and pitch. Zoom changes the field of view. Cinema mode uses a wider screen, while concert mode adds lighting, trusses, speakers and a stage. Browser resources are released when the dialog closes.
 
-If WebGL is unavailable, a Canvas pinhole projection uses the same row and aisle model. Both views use fictional dimensions and cannot predict real obstructions. Numbered inventory supports up to 26 rows of 12, including a partial final row. A stadium represents one saleable stand. An open ground supports 1–999 general passes. The API returns a count instead of numbered seats and expects GA in the hold request. PostgreSQL allocates an internal inventory unit with FOR UPDATE SKIP LOCKED. Ticket and notification views hide the internal identifier.
+If WebGL is unavailable, a Canvas pinhole projection uses the same row and aisle model. Both views use fictional dimensions and cannot predict real obstructions. Numbered inventory supports up to 26 rows of 12, including a partial final row. Stadium seats are placed on rings of up to 72 places. The WebGL camera follows the same angular position. An open ground supports 1–999 general passes. The API returns a count instead of numbered seats and expects GA in the hold request. PostgreSQL allocates an internal inventory unit with FOR UPDATE SKIP LOCKED. Ticket and notification views hide the internal identifier.
 
 Each showtime is a separate event row. Movie slots are grouped by title, venue and language in the client. A venue advisory lock serializes checks for overlapping movie times. Include the screen name in the venue when a multiplex has several screens. Edits have an edition counter distinct from the scheduling revision. An archive retains history and refuses active bookings, live holds and unresolved payments.

@@ -24,7 +24,28 @@
         currency: "INR",
         name: "Sightline",
         order_id: data.order,
-        handler: () => location.replace("/#payments"),
+        handler: async (result) => {
+          btn.disabled = true;
+          status.textContent = "Verifying your payment…";
+          try {
+            const verified = await fetch("/api/checkout/" + id + "/verify", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": token,
+              },
+              body: JSON.stringify({
+                payment: result.razorpay_payment_id,
+                signature: result.razorpay_signature,
+              }),
+            });
+            if (!verified.ok) throw Error();
+            location.replace("/#payments");
+          } catch {
+            status.textContent =
+              "Verification pending. Check your payment history before retrying.";
+          }
+        },
         theme: { color: "#db382b" },
       }).open();
     btn.click();

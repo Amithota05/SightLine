@@ -76,6 +76,7 @@ class Csrf {
 
 @org.springframework.stereotype.Component
 class BrowserPolicy extends OncePerRequestFilter {
+  int writeLimit = 180;
   private final Cache cache;
 
   BrowserPolicy(Cache cache) {
@@ -103,7 +104,7 @@ class BrowserPolicy extends OncePerRequestFilter {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Permissions-Policy", "geolocation=(), camera=(), microphone=()");
+    res.setHeader("Permissions-Policy", "geolocation=(), camera=(self), microphone=()");
     if (path.startsWith("/api/")) res.setHeader("Cache-Control", "no-store");
     if ("OPTIONS".equals(req.getMethod()) || path.endsWith(".map")) {
       res.sendError(403);
@@ -113,7 +114,7 @@ class BrowserPolicy extends OncePerRequestFilter {
     boolean hook = path.equals("/api/hooks/razorpay");
     if (write || path.equals("/api/csrf")) {
       try {
-        cache.limit((hook ? "hook:" : "web:") + req.getRemoteAddr(), hook ? 600 : 180);
+        cache.limit((hook ? "hook:" : "web:") + req.getRemoteAddr(), hook ? 600 : writeLimit);
       } catch (Problem p) {
         res.setStatus(429);
         res.setHeader("Retry-After", "60");
