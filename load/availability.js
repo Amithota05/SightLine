@@ -8,8 +8,8 @@ export const options = {
       rate: Number(__ENV.RATE || 550),
       timeUnit: "1s",
       duration: __ENV.DURATION || "30s",
-      preAllocatedVUs: 150,
-      maxVUs: 250,
+      preAllocatedVUs: 300,
+      maxVUs: 600,
     },
   },
   thresholds: {
