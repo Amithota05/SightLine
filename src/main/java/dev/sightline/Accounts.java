@@ -1,5 +1,6 @@
 package dev.sightline;
 
+import dev.sightline.EmailCodes.Purpose;
 import jakarta.servlet.http.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -26,29 +27,29 @@ class Accounts {
   boolean secure;
 
   final Factors factors;
-  final org.springframework.mail.javamail.JavaMailSender mail;
+  final EmailCodes codes;
   final org.springframework.transaction.support.TransactionTemplate tx;
-
-  @Value("${PUBLIC_URL:http://localhost:8080}")
-  String base;
-
-  @Value("${MAIL_FROM:access@sightline.local}")
-  String from;
 
   Accounts(
       JdbcTemplate db,
       Cache cache,
       Factors factors,
-      org.springframework.mail.javamail.JavaMailSender mail,
+      EmailCodes codes,
       org.springframework.transaction.support.TransactionTemplate tx) {
     this.db = db;
     this.cache = cache;
     this.factors = factors;
-    this.mail = mail;
+    this.codes = codes;
     this.tx = tx;
   }
 
-  record Credentials(String username, String email, String password, String confirm, String otp) {}
+  record Credentials(
+      String username,
+      String email,
+      String password,
+      String confirm,
+      String otp,
+      String emailCode) {}
 
   record Check(String field, String value) {}
 
@@ -63,7 +64,13 @@ class Accounts {
 
   record Profile(String name, String city) {}
 
-  record Change(String current, String password, String confirm, String otp, String token) {}
+  record Change(
+      String current,
+      String password,
+      String confirm,
+      String otp,
+      String email,
+      String emailCode) {}
 
   record Login(User user, String hash, String secret, long last) {}
 
@@ -187,11 +194,54 @@ class Accounts {
     return Map.of("taken", Boolean.parseBoolean(result));
   }
 
+  record CodeRequest(String purpose, String email, String username) {}
+
+  // Password changes and MFA enrollment invalidate pending email reset codes.
+  private String binding(Login login) {
+    return login == null ? "missing" : login.user.id + "|" + login.hash + "|" + login.secret;
+  }
+
+  @PostMapping("/email-code")
+  void sendCode(@RequestBody CodeRequest body, HttpServletRequest req) {
+    cache.limit("mail-ip:" + req.getRemoteAddr(), 20);
+    String email = validate("email", body.email);
+    cache.limit("mail-to:" + digest(email), 5);
+    Purpose purpose =
+        switch (Objects.toString(body.purpose, "")) {
+          case "register" -> Purpose.REGISTER;
+
+          case "reset" -> Purpose.RESET;
+          default -> throw Problem.invalid("Unknown email request.");
+        };
+    Login l = byEmail(email);
+    if (purpose == Purpose.REGISTER) {
+      String name = validate("username", body.username);
+      if (l != null
+          || db.queryForObject(
+              "SELECT EXISTS(SELECT FROM accounts WHERE username=?)", Boolean.class, name))
+        throw Problem.conflict("Username or email already registered.");
+      codes.issue(purpose, email, name, true);
+    } else {
+      codes.issue(purpose, email, binding(l), l != null);
+    }
+  }
+
+  private Login verifyEmail(Purpose purpose, String email, String code) {
+    db.queryForList("SELECT id FROM accounts WHERE email=? FOR UPDATE", email);
+    Login l = byEmail(email);
+    if (l == null)
+      throw Problem.invalid(
+          "Invalid or expired email code. Check your latest email or request a new code.");
+    codes.consume(purpose, email, binding(l), code);
+    return l;
+  }
+
   @PostMapping("/register")
   User register(@RequestBody Credentials body, HttpServletRequest req, HttpServletResponse res) {
     cache.limit("register:" + req.getRemoteAddr(), 12);
     String username = validate("username", body.username), email = validate("email", body.email);
     validatePassword(body.password, body.confirm);
+    codes.consume(Purpose.REGISTER, email, username, body.emailCode);
     UUID id = UUID.randomUUID();
     try {
       db.update(
@@ -226,7 +276,7 @@ class Accounts {
     String p = Objects.toString(raw, "");
     if (p.getBytes(StandardCharsets.UTF_8).length > 72
         || !passwords.matches(p, login == null ? dummy : login.hash)
-        || login == null) throw new Problem(401, "Incorrect email or password.");
+        || login == null) throw new Problem(401, "Incorrect username, email or password.");
   }
 
   private void factor(Login l, String code) {
@@ -241,27 +291,119 @@ class Accounts {
         != 1) throw new Problem(401, "Use a fresh authenticator code.");
   }
 
+  record Challenge(String email, String stamp, long expires, String nonce) {}
+
+  record Second(String nonce, String otp) {}
+
   @PostMapping("/login")
-  User login(@RequestBody Credentials body, HttpServletRequest req, HttpServletResponse res) {
-    String email = validate("email", body.email);
+  Object login(@RequestBody Credentials body, HttpServletRequest req, HttpServletResponse res) {
+    var session = req.getSession();
+    session.removeAttribute("challenge");
+    String id = normalize(body.email);
     cache.limit("login:" + req.getRemoteAddr(), 25);
+    if (id.isBlank() || id.length() > 254)
+      throw new Problem(401, "Incorrect username, email or password.");
+    var matches =
+        db.queryForList(
+            "SELECT email FROM accounts WHERE username=? OR email=?", String.class, id, id);
+    String email = matches.isEmpty() ? id : matches.getFirst();
     cache.limit("account:" + digest(email), 10);
     Login l = byEmail(email);
     password(l, body.password);
+    if (l.secret != null || l.user.role.equals("ADMIN")) {
+      if (l.secret == null) throw new Problem(403, "Administrator authenticator required.");
+      var challenge =
+          new Challenge(
+              email,
+              digest(binding(l)),
+              System.currentTimeMillis() + 180000,
+              UUID.randomUUID().toString());
+      session.setAttribute("challenge", challenge);
+      return Map.of("challenge", challenge.nonce);
+    }
+    return complete(l, res, null);
+  }
+
+  @PostMapping("/login/verify")
+  User verify(@RequestBody Second body, HttpServletRequest req, HttpServletResponse res) {
+    var session = req.getSession();
+    var pending = (Challenge) session.getAttribute("challenge");
+    if (pending == null
+        || !pending.nonce.equals(body.nonce)
+        || pending.expires <= System.currentTimeMillis())
+      throw new Problem(401, "Verification expired. Sign in again.");
+    cache.limit("second:" + pending.nonce, 5);
+    cache.limit("second-account:" + digest(pending.email), 10);
+    Login l = byEmail(pending.email);
+    if (l == null || l.secret == null || !pending.stamp.equals(digest(binding(l))))
+      throw new Problem(401, "Sign in again.");
+    User result = complete(l, res, body.otp);
+    session.removeAttribute("challenge");
+    return result;
+  }
+
+  private User complete(Login l, HttpServletResponse res, String code) {
     return tx.execute(
         st -> {
           int ok =
               db.queryForList(
                       "SELECT id FROM accounts WHERE id=? AND password_hash=? AND mfa_secret IS NOT"
-                          + " DISTINCT FROM ? FOR UPDATE",
+                          + " DISTINCT FROM ? AND role=? FOR UPDATE",
                       l.user.id,
                       l.hash,
-                      l.secret)
+                      l.secret,
+                      l.user.role)
                   .size();
           if (ok != 1) throw new Problem(401, "Credentials changed. Sign in again.");
-          factor(l, body.otp);
+          factor(l, code);
           return signIn(l.user, res);
         });
+  }
+
+  @PostMapping("/mfa/disable")
+  void disable(@CookieValue(defaultValue = "") String sightline, @RequestBody Change body) {
+    var u = require(sightline);
+    if (!u.role.equals("CUSTOMER") || !u.mfa)
+      throw new Problem(403, "Cannot disable authenticator.");
+    cache.limit("settings:" + u.id, 8);
+    Login l = byEmail(u.email);
+    password(l, body.current);
+    tx.executeWithoutResult(
+        st -> {
+          factor(l, body.otp);
+          if (db.update(
+                  "UPDATE accounts SET mfa_secret=NULL,pending_secret=NULL,last_step=-1 WHERE id=?"
+                      + " AND password_hash=? AND mfa_secret=?",
+                  u.id,
+                  l.hash,
+                  l.secret)
+              != 1) throw Problem.conflict("Account changed.");
+          db.update(
+              "DELETE FROM sessions WHERE account_id=? AND digest<>?", u.id, digest(sightline));
+        });
+  }
+
+  private String qr(User user, String secret) {
+    try {
+      String uri =
+          "otpauth://totp/Sightline:"
+              + user.username
+              + "?secret="
+              + secret
+              + "&issuer=Sightline&algorithm=SHA1&digits=6&period=30";
+      var bits =
+          new com.google.zxing.qrcode.QRCodeWriter()
+              .encode(uri, com.google.zxing.BarcodeFormat.QR_CODE, 280, 280);
+      var image =
+          new java.awt.image.BufferedImage(280, 280, java.awt.image.BufferedImage.TYPE_BYTE_BINARY);
+      for (int x = 0; x < 280; x++)
+        for (int y = 0; y < 280; y++) image.setRGB(x, y, bits.get(x, y) ? 0 : 0xffffff);
+      var out = new java.io.ByteArrayOutputStream();
+      javax.imageio.ImageIO.write(image, "png", out);
+      return Base64.getEncoder().encodeToString(out.toByteArray());
+    } catch (Exception ex) {
+      throw new Problem(500, "Could not generate authenticator QR.");
+    }
   }
 
   User admin(String token) {
@@ -295,13 +437,17 @@ class Accounts {
     User u = require(sightline);
     if (u.mfa) throw Problem.conflict("Authenticator already enabled.");
     cache.limit("settings:" + u.id, 8);
-    password(byEmail(u.email), body.current);
+    Login login = byEmail(u.email);
+    password(login, body.current);
     String seed = factors.secret();
-    db.update(
-        "UPDATE accounts SET pending_secret=? WHERE id=? AND mfa_secret IS NULL",
-        factors.seal(u.id, seed),
-        u.id);
-    return Map.of("secret", seed);
+    if (db.update(
+            "UPDATE accounts SET pending_secret=? WHERE id=? AND password_hash=? AND mfa_secret IS"
+                + " NULL",
+            factors.seal(u.id, seed),
+            u.id,
+            login.hash)
+        != 1) throw Problem.conflict("Sign in again.");
+    return Map.of("secret", seed, "qr", qr(u, seed));
   }
 
   @PostMapping("/mfa/enable")
@@ -364,65 +510,20 @@ class Accounts {
         digest(sightline));
   }
 
-  @PostMapping("/forgot")
-  void forgot(@RequestBody Credentials body, HttpServletRequest req) {
-    String email = validate("email", body.email);
-    cache.limit("forgot:" + req.getRemoteAddr(), 10);
-    cache.limit("recover:" + digest(email), 3);
-    Login l = byEmail(email);
-    if (l == null) return;
-    String token = HexFormat.of().formatHex(random.generateSeed(32));
-    db.update(
-        "INSERT INTO reset_codes VALUES(?,?,now()+interval '15 minutes') ON CONFLICT(account_id) DO"
-            + " UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at",
-        digest(token),
-        l.user.id);
-    Thread.startVirtualThread(
-        () -> {
-          var message = new org.springframework.mail.SimpleMailMessage();
-          message.setFrom(from);
-          message.setTo(email);
-          message.setSubject("Reset your Sightline password");
-          message.setText(
-              "Use this link within 15 minutes to change your password. Ignore this email if you"
-                  + " did not request a reset.\n"
-                  + base
-                  + "/#reset/"
-                  + token);
-          try {
-            mail.send(message);
-          } catch (Exception ignored) {
-            org.slf4j.LoggerFactory.getLogger(Accounts.class)
-                .warn("Recovery mail could not be delivered");
-          }
-        });
-  }
-
   @PostMapping("/reset")
   void reset(@RequestBody Change body, HttpServletRequest req) {
-    cache.limit("reset:" + req.getRemoteAddr(), 10);
+    cache.limit("reset:" + req.getRemoteAddr(), 15);
+    String email = validate("email", body.email);
     validatePassword(body.password, body.confirm);
     tx.executeWithoutResult(
         st -> {
-          String hash = digest(Objects.toString(body.token, ""));
-          var rows =
-              db.queryForList(
-                  "SELECT account_id FROM reset_codes WHERE digest=? AND expires_at>now()",
-                  UUID.class,
-                  hash);
-          if (rows.isEmpty()) throw Problem.invalid("Invalid or expired link.");
-          UUID id = rows.getFirst();
-          String email =
-              db.queryForObject(
-                  "SELECT email FROM accounts WHERE id=? FOR UPDATE", String.class, id);
-          if (db.update("DELETE FROM reset_codes WHERE digest=? AND expires_at>now()", hash) != 1)
-            throw Problem.invalid("Link already used.");
-          factor(byEmail(email), body.otp);
+          Login l = verifyEmail(Purpose.RESET, email, body.emailCode);
+          factor(l, body.otp);
           db.update(
               "UPDATE accounts SET password_hash=?,pending_secret=NULL WHERE id=?",
               passwords.encode(body.password),
-              id);
-          invalidate(id);
+              l.user.id);
+          invalidate(l.user.id);
         });
   }
 

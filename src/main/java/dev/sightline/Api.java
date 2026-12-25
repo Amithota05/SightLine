@@ -113,7 +113,7 @@ class Api {
         u,
         () ->
             db.update(
-                "INSERT INTO saved SELECT ?,id FROM shows WHERE id=? AND starts_at>now() ON"
+                "INSERT INTO saved SELECT ?,id FROM shows WHERE id=? AND NOT archived AND starts_at>now() ON"
                     + " CONFLICT DO NOTHING",
                 u,
                 id));

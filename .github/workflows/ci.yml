@@ -42,7 +42,7 @@ jobs:
           RUN_INTEGRATION: 'true'
       - run: |
           for js in src/main/resources/static/*.js; do node --check "$js"; done
-          docker compose --profile load config -q
+          docker compose --profile load --profile monitor config -q
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -61,6 +61,7 @@ jobs:
           python3 -m pip install playwright
           python3 -m playwright install chromium
           python3 scripts/browser.py
+          python3 scripts/organizer.py
       - if: failure()
         run: docker compose logs --tail=100 app kafka
       - if: always()

@@ -7,7 +7,7 @@ async function restore() {
   setLease(user ? (await api("holds"))[0] : null);
 }
 function resume() {
-  return `<div class="resume between"><span>${icon("hourglass")} You’re holding ${esc(lease.label)} · <b class="timer"></b></span>${nav("Continue", "seats/" + lease.showId, "link", "arrow-right")}</div>`;
+  return `<div class="resume between"><span>${icon("hourglass")} You’re holding ${events.find((e) => e.id === lease.showId)?.layout === "Ground" ? "an entry pass" : esc(lease.label)} · <b class="timer"></b></span>${nav("Continue", "seats/" + lease.showId, "link", "arrow-right")}</div>`;
 }
 function tick() {
   if (!lease) return;
@@ -46,14 +46,27 @@ async function seatPage(e, n) {
   }
   seats = map.seats;
   show = e;
+  if (e.layout === "Ground") {
+    selected = "GA";
+    main.innerHTML = `<a href="#event/${e.id}" class="back">← Event details</a><div class="layout"><section class="box"><img class="pass-art" src="${art(e)}" alt=""><h1>${esc(e.title)}</h1>${meta(e)}<p>Open ground · Standing area</p><div id="grid"></div></section><aside class="box" id="summary"></aside></div>`;
+    return drawSeats();
+  }
   selected = lease?.label || null;
   main.innerHTML = `<a href="#event/${e.id}" class="back">${icon("arrow-left")} Event details</a><div class="seathead"><h1>${esc(e.title)}</h1>${meta(e)}</div>
- <div class="layout"><section class="box map"><div class="between"><h2>Choose a seat</h2><small id="count"></small></div><div class="stage">${e.kind === "Cinema" ? "SCREEN" : "STAGE"}</div><div id="grid"></div><div class="legend">${[800, 300, 0].map((p, i) => `<span class="tier${i}">${money(e.base_price + p)}</span>`).join("")}<span class="chosen">Selected</span><span class="taken">Unavailable</span></div></section>
+ <div class="layout"><section class="box map"><div class="between"><h2>Choose a seat</h2><small id="count"></small></div><div class="stage">${e.layout === "Cinema" ? "SCREEN" : e.category === "Sports" ? "FIELD" : "STAGE"}</div><div id="grid"></div><div class="legend">${(e.capacity <= 60 ? [0] : [800, 300, 0]).map((p, i) => `<span class="tier${i}">${money(e.base_price + p)}</span>`).join("")}<span class="chosen">Selected</span><span class="taken">Unavailable</span></div></section>
  <aside class="box" id="summary"></aside></div>`;
   drawSeats();
 }
 function drawSeats() {
   if (!$("#grid")) return;
+  if (show.layout === "Ground") {
+    const left = seats[0].available;
+    $("#grid").innerHTML = `<strong>${left} passes available</strong>`;
+    $("#summary").innerHTML =
+      `<h2>General admission</h2><p>1 entry pass · ${money(show.base_price)}</p><button data-act="book" id="action" class="primary" ${!left && !lease ? "disabled" : ""}>${lease ? "Confirm demo booking" : !left ? "Sold out" : user ? "Hold pass" : "Sign in to continue"}</button>${lease ? '<p class="timer"></p><button class="link" id="release" data-act="release">Release</button>' : ""}`;
+    tick();
+    return;
+  }
   if (
     selected &&
     !lease &&
@@ -63,14 +76,14 @@ function drawSeats() {
     notice("That seat was just taken. Choose another.");
   }
   const focus = document.activeElement?.id;
-  $("#grid").innerHTML = [..."ABCDEFGH"]
+  $("#grid").innerHTML = [...new Set(seats.map((s) => s.label[0]))]
     .map(
       (r, i) =>
         `<div class="seatrow"><small>${r}</small>${seats
           .slice(i * 12, i * 12 + 12)
           .map(
             (s, k) =>
-              `${[3, 9].includes(k) ? "<i></i>" : ""}<button id="seat-${s.label}" class="seat ${s.label === selected ? "chosen" : s.state === "open" ? "tier" + (i < 2 ? 0 : i < 5 ? 1 : 2) : "taken"}" aria-pressed="${s.label === selected}" aria-label="${s.label} · ${money(s.price)} · ${s.state}" data-act="pick:${s.label}" ${lease || s.state !== "open" ? "disabled" : ""}>${k + 1}</button>`,
+              `${[3, 9].includes(k) ? "<i></i>" : ""}<button id="seat-${s.label}" class="seat ${s.label === selected ? "chosen" : s.state === "open" ? "tier" + (show.capacity <= 60 ? 0 : i < 2 ? 0 : i < 5 ? 1 : 2) : "taken"}" aria-pressed="${s.label === selected}" aria-label="${s.label} · ${money(s.price)} · ${s.state}" data-act="pick:${s.label}" ${lease || s.state !== "open" ? "disabled" : ""}>${k + 1}</button>`,
           )
           .join("")}<small>${r}</small></div>`,
     )
@@ -104,11 +117,13 @@ async function viewer() {
   try {
     const mod = await import("/vendor/hall.js");
     if (!target.isConnected) return;
-    dispose = mod.mount(target, seat, show.kind === "Cinema");
+    dispose = mod.mount(target, seat, show, art(show));
   } catch {
     if (!target.isConnected) return;
     target.innerHTML = '<canvas width="1440" height="788"></canvas>';
-    drawView(target.firstChild, seat, show.kind === "Cinema");
+    if (show.layout === "Stadium")
+      stadiumFallback(target.firstChild, seat, show);
+    else drawView(target.firstChild, seat, show.kind === "Cinema");
     text("#guide", "Simulated perspective · 3D unavailable on this browser");
     $("#guide").nextElementSibling.hidden = true;
   }
@@ -128,15 +143,18 @@ async function booking(action) {
           revision: show.revision,
         }),
       );
-      if (route === "seats" && show.id === id) drawSeats();
-      else if (route === "home") home();
-      notice("Seat held. Complete your booking before time runs out.");
+      if (route === "seats" && show.id === id) {
+        if (show.layout === "Ground")
+          seats = (await api("events/" + id + "/seats")).seats;
+        drawSeats();
+      } else if (route === "home") home();
+      notice("Place held. Complete your booking before time runs out.");
     } else if (action === "release") {
       await api("holds/" + lease.id, undefined, "DELETE");
       setLease(null);
       selected = null;
       await render(false);
-      notice("Seat released.");
+      notice("Hold released.");
     } else if (cfg.payment === "DEMO") {
       await api("holds/" + lease.id + "/confirm", {});
       setLease(null);
@@ -184,7 +202,7 @@ function ticketList(rows) {
       ? rows
           .map(
             (t) =>
-              `<article class="box ticket ${t.cancelled_at ? "cancelled" : ""}"><img src="${art(t)}" alt=""><div><span class="pill">${t.cancelled_at ? "Cancelled" : t.upcoming ? "Confirmed" : "Past event"}</span><h2>${esc(t.title)}</h2><p>${date(t.starts_at)}<br>${esc(t.venue)}</p>${!t.cancelled_at ? `<small>Ticket v${t.revision} · ${t.ticket_id}</small>` : ""}</div><div class="stub"><h2>${t.label}</h2><p>${money(t.price)}</p>${!t.cancelled_at && t.upcoming ? `<button class="link" data-act="cancel:${t.id}">Cancel my ticket</button>` : ""}</div></article>`,
+              `<article class="box ticket ${t.cancelled_at ? "cancelled" : ""}"><img src="${art(t)}" alt=""><div><span class="pill">${t.cancelled_at ? "Cancelled" : t.upcoming ? "Confirmed" : "Past event"}</span><h2>${esc(t.title)}</h2><p>${date(t.starts_at)}<br>${esc(t.venue)}</p>${!t.cancelled_at ? `<small>Ticket v${t.revision} · ${t.ticket_id}</small>` : ""}</div><div class="stub"><h2>${t.layout === "Ground" ? "General admission" : t.label}</h2><p>${money(t.price)}</p>${!t.cancelled_at && t.upcoming ? `<button class="link" data-act="cancel:${t.id}">Cancel my ticket</button>` : ""}</div></article>`,
           )
           .join("")
       : empty("No tickets yet", "Choose an event to get started."))
@@ -219,21 +237,106 @@ function transactions(rows, admin = false) {
       .join("") || "<p>No payments here yet.</p>"
   );
 }
+function adminButtons(e) {
+  return `<div class="actions"><button class="outline" data-act="update:${e.id}">Edit</button><button class="outline" data-act="move:${e.id}">Reschedule</button><button class="link" data-act="delete:${e.id}">Delete</button></div>`;
+}
+function editEvent(e) {
+  formPanel(
+    "Edit show details",
+    field("title", "Title", "text", e.title) +
+      field("language", "Language", "text", e.language) +
+      field("age", "Age guidance", "text", e.age) +
+      `<label>Description<textarea name="description" maxlength="1800" required>${esc(e.description)}</textarea></label><small>Changes apply to this showtime. Use Reschedule to move tickets.</small>`,
+    "Save changes",
+    async (data) => {
+      await api("admin/events/" + e.id + "/edit", {
+        ...data,
+        edition: e.edition,
+      });
+      events = await api("events");
+      await render(false);
+      notice("Show updated.");
+    },
+  );
+}
+let adminFilter = "";
 function adminPage(rows, payments) {
-  const stats = new Map(rows.map((s) => [s.id, s.sold]));
-  return `<div class="between section"><h1>Admin dashboard</h1><button class="primary" data-act="add">${icon("plus")} Add event</button></div>
- <div class="stats">${[
-   ["Upcoming events", events.length],
-   ["Active tickets", rows.reduce((a, x) => a + x.sold, 0)],
-   ["Payments to review", payments.length],
- ]
-   .map(
-     ([label, num]) =>
-       `<div class="box"><small>${label}</small><h2>${num}</h2></div>`,
-   )
-   .join("")}</div>
- <h2 class="section">Payments & refunds</h2><p>Match each deposit with your bank statement. Issue refunds through the bank or gateway before recording them.</p>${transactions(payments, true)}
- <h2 class="section">Upcoming events</h2>${events.map((e) => `<section class="box transaction"><img src="${art(e)}" alt=""><div><a href="#event/${e.id}"><strong>${esc(e.title)}</strong></a><p>${date(e.starts_at)} · ${esc(e.venue)}</p></div><span>${stats.get(e.id) || 0} / 96 sold</span><button class="outline" data-act="move:${e.id}">Reschedule</button></section>`).join("")}`;
+  const stats = new Map(rows.map((x) => [x.id, x]));
+  const total = (k) => rows.reduce((a, x) => a + Number(x[k]), 0);
+  const capacity = events.reduce((a, e) => a + e.capacity, 0);
+  const sold = total("sold"),
+    held = total("held");
+  const lines = events.map((e) => ({ ...e, ...stats.get(e.id) }));
+  const groups = Object.keys(categories)
+    .slice(1)
+    .map((k) => {
+      const group = lines.filter((x) => x.category === k);
+      const sum = (field) =>
+        group.reduce((a, x) => a + Number(x[field] || 0), 0);
+      return [k, sum("sold"), sum("capacity")];
+    })
+    .filter((a) => a[2] > 0)
+    .sort((a, b) => b[1] - a[1]);
+  return `<section class="console"><div class="between"><div><small>SIGHTLINE / ORGANIZER</small><h1>Admin dashboard</h1></div><button class="primary" data-act="add">+ Add event</button></div>
+  <div class="kpis">${[
+    ["Showtimes", events.length],
+    ["Confirmed", sold],
+    ["On hold", held],
+    ["Open", capacity - held - sold],
+    ["Cancelled", total("cancelled")],
+    ["Ticket value", money(total("face_value"))],
+  ]
+    .map(([k, v]) => `<div><small>${k}</small><h2>${v}</h2></div>`)
+    .join("")}</div>
+  <small>Upcoming shows · Ticket value is the face value of active bookings, before any payment.</small></section>
+  <div class="opgrid"><div class="box"><h2>Occupancy by category</h2>${groups.map(([k, n, c]) => `<div class="metric"><span>${k}</span><progress max="${c}" value="${n}"></progress><b>${n} / ${c}</b></div>`).join("")}</div>
+  <div class="box"><h2>Highest attendance</h2>${
+    lines
+      .filter((x) => x.sold > 0)
+      .sort((a, b) => b.sold - a.sold)
+      .slice(0, 5)
+      .map(
+        (x) =>
+          `<a class="rank" href="#event/${x.id}">${esc(x.title)}<strong>${x.sold} sold</strong></a>`,
+      )
+      .join("") || "<p>Confirmed bookings will appear here.</p>"
+  }<button class="outline" data-act="export">Download sales CSV</button></div></div>
+  ${payments.length ? transactions(payments, true) : ""}
+  <div class="between section"><h2>Manage events</h2><input id="adminSearch" type="search" aria-label="Filter shows" placeholder="Filter by title, city or venue" value="${esc(adminFilter)}"></div>
+  <div id="roster">${lines.map((e) => `<article class="box roster"><img src="${art(e)}" alt=""><div><a href="#event/${e.id}"><b>${esc(e.title)}</b></a><p>${date(e.starts_at)} · ${esc(e.venue)}</p><small>${e.layout} · ${e.sold || 0} / ${e.capacity} sold · ${e.held || 0} held · ${money(e.face_value || 0)}</small></div>${adminButtons(e)}</article>`).join("")}</div>`;
+}
+function filterAdmin() {
+  adminFilter = $("#adminSearch").value;
+  document
+    .querySelectorAll(".roster")
+    .forEach(
+      (r) =>
+        (r.hidden = !r.textContent
+          .toLowerCase()
+          .includes(adminFilter.toLowerCase())),
+    );
+}
+async function exportSales() {
+  const rows = await api("admin/stats");
+  const csv = [
+    "show_id,title,sold,held,cancelled,face_value_inr",
+    ...rows.map((r) => {
+      const title = events.find((e) => e.id === r.id)?.title || "";
+      return [
+        r.id,
+        '"' + ("'" + title).replaceAll('"', '""') + '"',
+        r.sold,
+        r.held,
+        r.cancelled,
+        r.face_value,
+      ].join(",");
+    }),
+  ].join("\r\n");
+  const a = document.createElement("a");
+  a.download = "sightline-sales.csv";
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 function instant(value) {
   return new Date(value + ":00+05:30").toISOString();
@@ -250,9 +353,11 @@ function addEvent() {
         .join(
           "",
         )}</select></label>${field("language", "Language")}${field("venue", "Venue")}${field("city", "City")}</div>${field("startsAt", "Start date & time (IST)", "datetime-local")}<div class="pair">${field("minutes", "Minutes", "number", 120, 'required min="10" max="720"')}${field("age", "Age guidance", "text", "All ages")}</div>
- ${field("price", "Starting price (₹)", "number", "", 'required min="1" max="99000"')}<small>96 seats · middle rows +₹300 · front rows +₹800</small>
+ ${field("price", "Starting price (₹)", "number", "", 'required min="1" max="99000"')}<div class="pair"><label>Venue type<select name="layout"><option>Hall</option><option>Cinema</option><option>Stadium</option><option>Ground</option></select></label>${field("capacity", "Capacity", "number", 96, 'required min="1" max="999"')}</div>
+ <small>Numbered venues up to 312 seats (12 per row). Above 60 seats, front rows +₹800 and middle rows +₹300. Ground allows up to 999 standing passes.</small>
+ <div id="moreTimes"></div><button type="button" class="outline" id="moreSlot">+ Add another showtime</button>
  <label>Description<textarea name="description" required maxlength="1800"></textarea></label>
- <label>Artwork<select name="poster">${["stage", "mix", "comic", "clay", "table", "studio", "art", "road", "ocean"].map((c) => "<option>" + c + "</option>").join("")}</select></label>
+ <label>Artwork<select name="poster">${["stage", "cricket", "football", "lunar", "mix", "comic", "clay", "table", "studio", "art", "road", "ocean"].map((c) => "<option>" + c + "</option>").join("")}</select></label>
  <label>Or upload a poster · JPEG or PNG under 3 MB<input type="file" name="file" accept="image/jpeg,image/png"></label>`,
     "Publish event",
     async (d) => {
@@ -264,12 +369,34 @@ function addEvent() {
       }
       delete d.file;
       d.startsAt = instant(d.startsAt);
+      d.capacity = Number(d.capacity);
+      d.extra = [...document.querySelectorAll("#moreTimes input")]
+        .filter((x) => x.value)
+        .map((x) => instant(x.value));
       d.price = Number(d.price);
       d.minutes = Number(d.minutes);
       const result = await api("admin/events", d);
       events = await api("events");
-      go("event/" + result.id);
-      notice("Event published with 96 available seats.");
+      go("admin");
+      notice("Published " + result.count + " showtime(s).");
     },
   );
+
+  const type = $("#content [name=category]"),
+    layout = $("#content [name=layout]");
+  type.onchange = () =>
+    (layout.value =
+      type.value === "Movies"
+        ? "Cinema"
+        : type.value === "Sports"
+          ? "Stadium"
+          : "Hall");
+  $("#moreSlot").onclick = () => {
+    const box = $("#moreTimes");
+    box.insertAdjacentHTML(
+      "beforeend",
+      '<label>Extra start (IST) · clear to omit<input type="datetime-local"></label>',
+    );
+    if (box.children.length === 7) $("#moreSlot").hidden = true;
+  };
 }

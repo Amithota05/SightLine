@@ -42,6 +42,117 @@ class BookingTest {
   @Autowired EmbeddedKafkaBroker broker;
   @Autowired KafkaTemplate<String, String> kafka;
 
+  // Exercise the actual Redis scripts. Only SMTP delivery is mocked here.
+  private record Challenge(EmailCodes service, String email, String code, String slot) {}
+
+  private Challenge challenge() throws Exception {
+    var mail = org.mockito.Mockito.mock(org.springframework.mail.javamail.JavaMailSender.class);
+    var message =
+        new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()));
+    org.mockito.Mockito.when(mail.createMimeMessage()).thenReturn(message);
+    var codes = new EmailCodes(redis, mail, "test@example.test", "ab".repeat(32));
+    String email = UUID.randomUUID() + "@example.test";
+    codes.issue(EmailCodes.Purpose.REGISTER, email, "account", true);
+    org.mockito.Mockito.verify(mail, org.mockito.Mockito.timeout(4000)).send(message);
+    String html = message.getSubject();
+    assertTrue(html.contains("Verify"));
+    var out = new java.io.ByteArrayOutputStream();
+    message.writeTo(out);
+    var m = java.util.regex.Pattern.compile("Your code is ([0-9]{6})").matcher(out.toString());
+    assertTrue(m.find());
+    return new Challenge(
+        codes, email, m.group(1), EmailCodes.slot(EmailCodes.Purpose.REGISTER, email));
+  }
+
+  @Test
+  void emailLimitsAndExpiry() throws Exception {
+    var c = challenge();
+    var purpose = EmailCodes.Purpose.REGISTER;
+    assertEquals(
+        429,
+        assertThrows(Problem.class, () -> c.service.issue(purpose, c.email, "account", true))
+            .status);
+    assertTrue(redis.getExpire(c.slot) > 290 && redis.getExpire(c.slot) <= 300);
+    assertTrue(redis.getExpire(c.slot + ":wait") > 20 && redis.getExpire(c.slot + ":wait") <= 30);
+    assertThrows(
+        Problem.class,
+        () -> c.service.consume(EmailCodes.Purpose.RESET, c.email, "account", c.code));
+    for (int i = 0; i < 5; i++) {
+      assertTrue(redis.hasKey(c.slot));
+      assertThrows(Problem.class, () -> c.service.consume(purpose, c.email, "other", c.code));
+    }
+    assertFalse(redis.hasKey(c.slot));
+    assertThrows(Problem.class, () -> c.service.consume(purpose, c.email, "account", c.code));
+    var expired = challenge();
+    redis.expire(expired.slot, Duration.ofMillis(1));
+    await().until(() -> !redis.hasKey(expired.slot));
+    assertThrows(
+        Problem.class,
+        () -> expired.service.consume(purpose, expired.email, "account", expired.code));
+  }
+
+  @Test
+  void oneEmailCodeHasOneWinner() throws Exception {
+    var c = challenge();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      var start = new CountDownLatch(1);
+      List<Future<Integer>> results = new ArrayList<>();
+      for (int i = 0; i < 16; i++)
+        results.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  try {
+                    c.service.consume(EmailCodes.Purpose.REGISTER, c.email, "account", c.code);
+                    return 1;
+                  } catch (Problem denied) {
+                    return 0;
+                  }
+                }));
+      start.countDown();
+      int winners = 0;
+      for (var f : results) winners += f.get(5, TimeUnit.SECONDS);
+      assertEquals(1, winners);
+    }
+  }
+
+  @Test
+  void generalAdmissionStopsAtCapacity() throws Exception {
+    int event = show();
+    db.update("UPDATE shows SET layout='Ground', capacity=2 WHERE id=?", event);
+    assertThrows(Problem.class, () -> sales.hold(account(), new Choice(event, "A1", 1)));
+    var start = new CountDownLatch(1);
+    var winners = new ConcurrentHashMap<UUID, Lease>();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      var attempts = new ArrayList<Future<?>>();
+      for (int i = 0; i < 24; i++) {
+        UUID owner = account();
+        attempts.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  try {
+                    winners.put(owner, sales.hold(owner, new Choice(event, "GA", 1)));
+                  } catch (Problem rejected) {
+                    assertEquals(409, rejected.status);
+                  }
+                  return null;
+                }));
+      }
+      start.countDown();
+      for (var f : attempts) f.get(12, TimeUnit.SECONDS);
+    }
+    assertEquals(2, winners.size());
+    winners.forEach(
+        (owner, lease) -> {
+          assertEquals("GA", lease.label());
+          sales.finish(owner, lease.id(), true);
+          assertEquals("GA", sales.history(owner).getFirst().get("label"));
+        });
+    assertFalse(sales.availability(event).contains("A1"));
+    assertThrows(Problem.class, () -> sales.hold(account(), new Choice(event, "GA", 1)));
+  }
+
   UUID account() {
     UUID id = UUID.randomUUID();
     db.update(
