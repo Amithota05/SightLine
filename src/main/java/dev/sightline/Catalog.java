@@ -16,8 +16,10 @@ class Catalog {
   final Accounts accounts;
   final JdbcTemplate db;
   final Scope scope;
+  final Cache cache;
 
-  Catalog(Accounts accounts, JdbcTemplate db, Scope scope) {
+  Catalog(Accounts accounts, JdbcTemplate db, Scope scope, Cache cache) {
+    this.cache = cache;
     this.accounts = accounts;
     this.db = db;
     this.scope = scope;
@@ -34,7 +36,10 @@ class Catalog {
       int minutes,
       int price,
       Instant startsAt,
-      String poster) {}
+      String poster,
+      String layout,
+      int capacity,
+      List<Instant> extra) {}
 
   private String field(String s, int length) {
     String v = Accounts.clean(s, length);
@@ -54,10 +59,12 @@ class Catalog {
         || e.minutes > 720)
       throw Problem.invalid("Check the price, duration and future start time.");
     String cat = field(e.category, 24), art = field(e.poster, 40);
-    if (!Set.of("Movies", "Music", "Theatre", "Workshops", "Food", "Comedy").contains(cat))
-      throw Problem.invalid("Invalid category.");
+    if (!Set.of("Movies", "Music", "Theatre", "Workshops", "Food", "Sports", "Comedy")
+        .contains(cat)) throw Problem.invalid("Invalid category.");
     if (!Set.of(
             "afterglow",
+            "football",
+            "cricket",
             "stage",
             "comic",
             "road",
@@ -78,36 +85,136 @@ class Catalog {
     }
     String city = field(e.city, 50);
     if (city.contains(",")) throw Problem.invalid("Use a single city.");
+    String layout = field(e.layout, 12);
+    if (!Set.of("Ground", "Hall", "Stadium", "Cinema").contains(layout)
+        || cat.equals("Movies") != layout.equals("Cinema")
+        || (cat.equals("Sports") && !layout.equals("Stadium")))
+      throw Problem.invalid("Choose Cinema for movies or Stadium for sports.");
+    boolean ground = layout.equals("Ground");
+    if (e.capacity < 1 || e.capacity > (ground ? 999 : 312))
+      throw Problem.invalid("Use 1–312 numbered seats or 1–999 general passes.");
+    var times = new ArrayList<Instant>();
+    times.add(e.startsAt);
+    if (e.extra != null) times.addAll(e.extra);
+    if (times.size() > 8) throw Problem.invalid("Use at most eight showtimes.");
     return scope.internal(
         () -> {
-          int id =
-              db.queryForObject(
-                  """
-INSERT INTO shows(id,title,venue,kind,starts_at,category,description,language,minutes,poster,age,base_price)
-VALUES(nextval('show_ids'),?,?,?,?,?,?,?,?,?,?,?) RETURNING id
+          int first = 0;
+          for (var time : times) {
+            if (time == null
+                || time.isBefore(Instant.now().plusSeconds(300))
+                || time.isAfter(Instant.now().plus(Duration.ofDays(3650))))
+              throw Problem.invalid("Choose a future showtime.");
+            int id =
+                db.queryForObject(
+                    """
+INSERT INTO shows(id,title,venue,kind,starts_at,category,description,language,minutes,poster,age,base_price,layout,capacity)
+VALUES(nextval('show_ids'),?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id
 """,
-                  Integer.class,
-                  field(e.title, 80),
-                  field(e.venue, 90) + ", " + city,
-                  cat.equals("Movies") ? "Cinema" : "Live",
-                  java.sql.Timestamp.from(e.startsAt),
-                  cat,
-                  field(e.description, 1800),
-                  field(e.language, 60),
-                  e.minutes,
-                  art,
-                  field(e.age, 30),
-                  e.price);
-          db.update(
-              """
-              INSERT INTO seats(show_id,label,price)
-              SELECT ?,chr(65+r)||n,?+CASE WHEN r<2 THEN 800 WHEN r<5 THEN 300 ELSE 0 END
-              FROM generate_series(0,7) r CROSS JOIN generate_series(1,12) n
-              """,
-              id,
-              e.price);
-          return Map.of("id", id);
+                    Integer.class,
+                    field(e.title, 80),
+                    field(e.venue, 90) + ", " + city,
+                    cat.equals("Movies") ? "Cinema" : "Live",
+                    java.sql.Timestamp.from(time),
+                    cat,
+                    field(e.description, 1800),
+                    field(e.language, 60),
+                    e.minutes,
+                    art,
+                    field(e.age, 30),
+                    e.price,
+                    layout,
+                    e.capacity);
+            if (first == 0) first = id;
+            checkTime(db, id, time);
+            db.update(
+                """
+                INSERT INTO seats(show_id,label,price)
+                SELECT ?,CASE WHEN ? THEN 'G'||i ELSE chr(65+(i-1)/12)||((i-1)%12+1) END,
+                 ?+CASE WHEN ? THEN 0 WHEN i<=24 THEN 800 WHEN i<=60 THEN 300 ELSE 0 END
+                FROM generate_series(1,?)i
+                """,
+                id, ground, e.price, ground || e.capacity <= 60, e.capacity);
+          }
+          return Map.of("id", first, "count", times.size());
         });
+  }
+
+  static void checkTime(JdbcTemplate db, int id, Instant start) {
+    String venue = db.queryForObject("SELECT lower(venue) FROM shows WHERE id=?", String.class, id);
+    db.queryForList("SELECT pg_advisory_xact_lock(hashtext(?))", venue);
+    var t = java.sql.Timestamp.from(start);
+    if (db.queryForObject(
+        """
+        SELECT EXISTS(SELECT FROM shows s JOIN shows target ON target.id=?
+        WHERE s.id<>target.id AND NOT s.archived AND lower(s.venue)=? AND target.kind='Cinema'
+        AND s.starts_at < ?::timestamptz + target.minutes * interval '1 minute'
+        AND s.starts_at + s.minutes * interval '1 minute' > ?::timestamptz)
+        """,
+        Boolean.class,
+        id,
+        venue,
+        t,
+        t))
+      throw Problem.conflict(
+          "These showtimes overlap. Include the screen number in the venue for a different"
+              + " screen.");
+  }
+
+  record Edit(String title, String description, String language, String age, int edition) {}
+
+  @PostMapping("/admin/events/{id}/edit")
+  void edit(
+      @CookieValue(defaultValue = "") String sightline,
+      @PathVariable int id,
+      @RequestBody Edit changes) {
+    accounts.admin(sightline);
+    if (db.update(
+            """
+            UPDATE shows SET title=?,description=?,language=?,age=?,edition=edition+1
+            WHERE id=? AND edition=? AND NOT archived AND starts_at>now()
+            """,
+            field(changes.title, 80),
+            field(changes.description, 1800),
+            field(changes.language, 60),
+            field(changes.age, 30),
+            id,
+            changes.edition)
+        != 1) throw Problem.conflict("Event changed or unavailable. Refresh before editing.");
+  }
+
+  @DeleteMapping("/admin/events/{id}")
+  void delete(
+      @CookieValue(defaultValue = "") String sightline,
+      @PathVariable int id,
+      @RequestParam int edition,
+      @RequestParam int revision) {
+    accounts.admin(sightline);
+    scope.internal(
+        () -> {
+          if (db.queryForList(
+                  "SELECT id FROM shows WHERE id=? AND edition=? AND revision=? AND NOT archived"
+                      + " AND starts_at>now() FOR UPDATE",
+                  id,
+                  edition,
+                  revision)
+              .isEmpty()) throw Problem.conflict("Event changed. Refresh first.");
+          if (db.queryForObject(
+              """
+SELECT EXISTS(SELECT FROM bookings WHERE show_id=? AND cancelled_at IS NULL)
+OR EXISTS(SELECT FROM seats WHERE show_id=? AND hold_until>clock_timestamp())
+OR EXISTS(SELECT FROM payments WHERE show_id=? AND status IN ('PENDING','REVIEW','REFUND_DUE'))
+""",
+              Boolean.class,
+              id,
+              id,
+              id))
+            throw Problem.conflict(
+                "This event still has active tickets, holds or unresolved payments.");
+          db.update("DELETE FROM saved WHERE show_id=?", id);
+          return db.update("UPDATE shows SET archived=true WHERE id=?", id);
+        });
+    cache.forget("map:" + id);
   }
 
   @GetMapping("/admin/stats")
@@ -117,10 +224,12 @@ VALUES(nextval('show_ids'),?,?,?,?,?,?,?,?,?,?,?) RETURNING id
         () ->
             db.queryForList(
                 """
-                SELECT s.id,count(b.id) AS sold,coalesce(sum(b.price),0) AS face_value
-                FROM shows s LEFT JOIN bookings b ON s.id=b.show_id AND b.cancelled_at IS NULL
-                WHERE starts_at>now() GROUP BY s.id
-                """));
+SELECT s.id,count(b.id) FILTER (WHERE b.cancelled_at IS NULL) AS sold,
+count(b.cancelled_at) AS cancelled,coalesce(sum(b.price) FILTER (WHERE b.cancelled_at IS NULL),0) AS face_value,
+(SELECT count(*) FROM seats WHERE show_id=s.id AND hold_until>now()) AS held
+FROM shows s LEFT JOIN bookings b ON s.id=b.show_id
+WHERE NOT s.archived AND starts_at>now() GROUP BY s.id
+"""));
   }
 
   @PostMapping(value = "/admin/posters", consumes = "multipart/form-data")

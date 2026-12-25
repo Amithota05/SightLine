@@ -210,3 +210,35 @@ function drawView(canvas, label, cinema) {
   ctx.fillStyle = vignette;
   ctx.fillRect(0, 0, w, h);
 }
+
+function stadiumFallback(canvas, label, show) {
+  const c = canvas.getContext("2d"),
+    r = label.charCodeAt(0) - 65;
+  c.fillStyle = "#9dd1f6";
+  c.fillRect(0, 0, 1440, 788);
+  c.translate(720 + (Number(label.slice(1)) - 6.5) * 32, 370 - r * 3);
+  for (let i = 0; i < 12; i++) {
+    c.fillStyle = i % 2 ? "#1d355a" : "#385489";
+    c.fillRect(-980, i * 17 - 210, 1960, 17);
+  }
+  c.fillStyle = "#248458";
+  c.fillRect(-1000, -6, 2000, 780);
+  c.scale(1 - 0.013 * r, 0.32 + 0.014 * r);
+  c.strokeStyle = "white";
+  c.lineWidth = 6;
+  if (show.category === "Sports") {
+    c.beginPath();
+    c.arc(0, 540, 500, 0, 7);
+    c.stroke();
+    c.fillStyle = "#dbbf96";
+    if (show.poster === "football") {
+      c.strokeRect(-660, 80, 1320, 910);
+      c.strokeRect(-2, 80, 4, 910);
+    } else c.fillRect(-36, 370, 72, 330);
+  } else {
+    c.fillStyle = "#1a1335";
+    c.fillRect(-420, -240, 840, 560);
+    c.fillStyle = "#ea5184";
+    c.fillRect(-320, -190, 640, 340);
+  }
+}

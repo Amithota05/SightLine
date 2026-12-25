@@ -283,6 +283,7 @@ WHERE p.status IN ('REVIEW','REFUND_DUE') ORDER BY p.created_at
       @PathVariable UUID id,
       @PathVariable String action) {
     UUID admin = auth.admin(sightline).id();
+    if (mode.equals("DEMO")) throw new Problem(403, "Payment handling is disabled.");
     if (action.equals("approve")) {
       try {
         settle(id, null, admin);

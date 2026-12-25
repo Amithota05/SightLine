@@ -44,7 +44,10 @@ async function render(scroll = true) {
     return;
   }
   if (route === "seats" && e) {
-    title("Choose seats for " + e.title);
+    title(
+      (e.layout === "Ground" ? "Admission for " : "Choose seats for ") +
+        e.title,
+    );
     if (!$("#grid")) main.innerHTML = "<p>Loading available seats…</p>";
     return seatPage(e, n);
   }
@@ -101,17 +104,19 @@ async function render(scroll = true) {
     if (n === serial) {
       events = list;
       main.innerHTML = adminPage(stats, payments);
+      $("#adminSearch").oninput = filterAdmin;
+      filterAdmin();
     }
     return;
   }
   if (route === "privacy") {
-    main.innerHTML = `<section class="box copy"><h1>Privacy</h1><p>Sightline stores account information, saved events, reservations and payment references to manage your tickets. The organizer can review sales and payment records.</p><p>Essential cookies keep you signed in and protect form submissions. Payment card details go directly to Razorpay when that checkout is enabled.</p><p>Use your account menu to change your password or revoke sessions. Contact the organizer about account data or cancellations.</p>${nav("Help & contact", "help")}</section>`;
+    main.innerHTML = `<section class="box copy"><h1>Privacy</h1><p>Sightline stores account information, saved events, reservations and payment references to manage your tickets. The organizer can review sales and payment records.</p><p>Essential cookies keep you signed in and protect form submissions. The customer wallet stores UPI references or a card type and final four digits. Checkout is simulated.</p><p>Use your account menu to change your password or revoke sessions. Contact the organizer about account data or cancellations.</p>${nav("Help & contact", "help")}</section>`;
     return;
   }
   if (route === "help") {
     main.innerHTML = `<section class="box copy"><h1>Help & contact</h1>
-  <h3>Where is my ticket?</h3><p>Once confirmed, your booking appears in My tickets. If you paid by personal UPI QR, the organizer checks your bank reference first.</p>
-  <h3>Can I cancel?</h3><p>Open My tickets before the show starts and choose Cancel my ticket. Refunds require organizer processing. Check Payments & refunds for updates.</p>
+  <h3>Where is my ticket?</h3><p>Once confirmed, your booking appears in My tickets. Demo checkout does not collect money.</p>
+  <h3>Can I cancel?</h3><p>Open My tickets before the show starts and choose Cancel my ticket. Confirm the cancellation in the dialog.</p>
   <h3>What if the date changes?</h3><p>Your seat stays the same. We replace your ticket and send an update to your notifications.</p>
   <h3>Contact the organizer</h3><div class="actions">${/^[+0-9 ()-]+$/.test(cfg.phone) ? `<a class="outline" href="tel:${cfg.phone.replace(/[^+0-9]/g, "")}">${icon("phone")}${esc(cfg.phone)}</a>` : ""}${/^[\w.%+-]+@[\w.-]+\.\w+$/.test(cfg.email) ? `<a class="outline" href="mailto:${esc(cfg.email)}">${icon("mail")}${esc(cfg.email)}</a>` : ""}${!cfg.phone && !cfg.email ? "The organizer has not published contact details." : ""}</div></section>`;
     return;
@@ -173,6 +178,34 @@ async function act(b) {
           notice("Password updated. Sign in again.");
         },
       );
+    case "disable":
+      return formPanel(
+        "Turn off authenticator",
+        field("current", "Current password", "password") +
+          field(
+            "otp",
+            "Authenticator code",
+            "text",
+            "",
+            "required inputmode=numeric maxlength=6",
+          ),
+        "Turn off",
+        async (d) => {
+          await api("mfa/disable", d);
+          user.mfa = false;
+          account();
+          notice("Authenticator disabled.");
+        },
+      );
+    case "methods":
+      return methods();
+    case "add-method":
+      return addMethod();
+    case "remove-method":
+      await api("methods/" + arg, undefined, "DELETE");
+      await methods();
+      notice("Method removed.");
+      return;
     case "mfa":
       return formPanel(
         "Set up two-factor login",
@@ -182,7 +215,7 @@ async function act(b) {
           const r = await api("mfa/start", d);
           formPanel(
             "Connect authenticator",
-            `<p>Enter this private setup key in your authenticator app as a time-based account. Back up the key privately. You will need the app to reset your password.</p><code>${esc(r.secret)}</code>${field("otp", "Six-digit code", "text", "", 'required inputmode="numeric" maxlength="6"')}`,
+            `<p>Open Google Authenticator, tap + and scan this QR. You can also enter the private setup key manually. Keep it safe for account recovery.</p><img class="qr" alt="Private authenticator setup" src="data:image/png;base64,${r.qr}"><code>${esc(r.secret)}</code>${field("otp", "Six-digit code", "text", "", 'required inputmode="numeric" maxlength="6"')}`,
             "Enable two-factor login",
             async (data) => {
               await api("mfa/enable", data);
@@ -252,19 +285,47 @@ async function act(b) {
     case "refresh":
       return render(false);
     case "cancel":
-      if (
-        confirm(
-          "Cancel this ticket? The seat will reopen for others. Paid bookings require a separate refund.",
-        )
-      ) {
-        await api("bookings/" + arg + "/cancel", {});
-        await render(false);
-        notice("Ticket cancelled.");
-      }
-      return;
+      return ask(
+        "Cancel this ticket?",
+        "Your ticket will become invalid and the place will reopen for others.",
+        async () => {
+          await api("bookings/" + arg + "/cancel", {});
+          await render(false);
+          notice("Ticket cancelled.");
+        },
+      );
+    case "update":
+      return editEvent(events.find((x) => x.id === id));
+    case "delete": {
+      const e = events.find((x) => x.id === id);
+      return ask(
+        "Delete event?",
+        e.title +
+          " · " +
+          date(e.starts_at) +
+          ". This removes this showtime from discovery. Active tickets or holds prevent deletion.",
+        async () => {
+          await api(
+            "admin/events/" +
+              id +
+              "?edition=" +
+              e.edition +
+              "&revision=" +
+              e.revision,
+            undefined,
+            "DELETE",
+          );
+          events = await api("events");
+          go("admin");
+          notice("Showtime removed.");
+        },
+      );
+    }
     case "print":
       window.print();
       return;
+    case "export":
+      return exportSales();
     case "add":
       return addEvent();
     case "move": {
@@ -280,6 +341,7 @@ async function act(b) {
             revision: e.revision,
           });
           await restore();
+          events = await api("events");
           await render(false);
           notice("Event moved. Tickets reissued · " + r.reissued);
         },

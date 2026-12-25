@@ -38,7 +38,7 @@
             maxlength="80"
             placeholder="Search events, venues or cities"
         /></label>
-        <button id="tickets">
+        <button id="studio" data-act="to:admin" class="outline" hidden>Admin</button><button id="tickets">
           <svg><use href="/icons.svg#ticket" /></svg>My tickets
         </button>
         <button id="bell" class="square" aria-label="Notifications">
@@ -89,7 +89,7 @@
             autocomplete="username" /><small></small
         ></label>
         <label
-          >Email<input
+          ><span id="identity">Email</span><input
             name="email"
             type="email"
             maxlength="254"
@@ -109,18 +109,9 @@
             type="password"
             autocomplete="new-password" /><small></small
         ></label>
-        <label id="otp"
-          >Authenticator code <small>if enabled</small
-          ><input
-            name="otp"
-            inputmode="numeric"
-            autocomplete="one-time-code"
-            maxlength="6"
-        /></label>
-        <button id="emailLogin" type="button" class="outline">Sign in with email code</button>
-        <button id="forgot" type="button" class="link">Forgot password?</button>
         <button class="primary" id="submit"></button>
-        <button type="button" class="link" id="switch"></button>
+        <button type="button" class="outline" id="switch"></button>
+        <button id="forgot" type="button" class="link">Forgot password?</button>
       </form>
     </template>
   </body>

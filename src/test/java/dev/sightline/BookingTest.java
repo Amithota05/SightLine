@@ -52,22 +52,22 @@ class BookingTest {
     org.mockito.Mockito.when(mail.createMimeMessage()).thenReturn(message);
     var codes = new EmailCodes(redis, mail, "test@example.test", "ab".repeat(32));
     String email = UUID.randomUUID() + "@example.test";
-    codes.issue(EmailCodes.Purpose.LOGIN, email, "account", true);
+    codes.issue(EmailCodes.Purpose.REGISTER, email, "account", true);
     org.mockito.Mockito.verify(mail, org.mockito.Mockito.timeout(4000)).send(message);
     String html = message.getSubject();
-    assertTrue(html.contains("Sign in"));
+    assertTrue(html.contains("Verify"));
     var out = new java.io.ByteArrayOutputStream();
     message.writeTo(out);
     var m = java.util.regex.Pattern.compile("Your code is ([0-9]{6})").matcher(out.toString());
     assertTrue(m.find());
     return new Challenge(
-        codes, email, m.group(1), EmailCodes.slot(EmailCodes.Purpose.LOGIN, email));
+        codes, email, m.group(1), EmailCodes.slot(EmailCodes.Purpose.REGISTER, email));
   }
 
   @Test
   void emailLimitsAndExpiry() throws Exception {
     var c = challenge();
-    var purpose = EmailCodes.Purpose.LOGIN;
+    var purpose = EmailCodes.Purpose.REGISTER;
     assertEquals(
         429,
         assertThrows(Problem.class, () -> c.service.issue(purpose, c.email, "account", true))
@@ -103,7 +103,7 @@ class BookingTest {
                 () -> {
                   start.await();
                   try {
-                    c.service.consume(EmailCodes.Purpose.LOGIN, c.email, "account", c.code);
+                    c.service.consume(EmailCodes.Purpose.REGISTER, c.email, "account", c.code);
                     return 1;
                   } catch (Problem denied) {
                     return 0;
@@ -114,6 +114,43 @@ class BookingTest {
       for (var f : results) winners += f.get(5, TimeUnit.SECONDS);
       assertEquals(1, winners);
     }
+  }
+
+  @Test
+  void generalAdmissionStopsAtCapacity() throws Exception {
+    int event = show();
+    db.update("UPDATE shows SET layout='Ground', capacity=2 WHERE id=?", event);
+    assertThrows(Problem.class, () -> sales.hold(account(), new Choice(event, "A1", 1)));
+    var start = new CountDownLatch(1);
+    var winners = new ConcurrentHashMap<UUID, Lease>();
+    try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+      var attempts = new ArrayList<Future<?>>();
+      for (int i = 0; i < 24; i++) {
+        UUID owner = account();
+        attempts.add(
+            pool.submit(
+                () -> {
+                  start.await();
+                  try {
+                    winners.put(owner, sales.hold(owner, new Choice(event, "GA", 1)));
+                  } catch (Problem rejected) {
+                    assertEquals(409, rejected.status);
+                  }
+                  return null;
+                }));
+      }
+      start.countDown();
+      for (var f : attempts) f.get(12, TimeUnit.SECONDS);
+    }
+    assertEquals(2, winners.size());
+    winners.forEach(
+        (owner, lease) -> {
+          assertEquals("GA", lease.label());
+          sales.finish(owner, lease.id(), true);
+          assertEquals("GA", sales.history(owner).getFirst().get("label"));
+        });
+    assertFalse(sales.availability(event).contains("A1"));
+    assertThrows(Problem.class, () -> sales.hold(account(), new Choice(event, "GA", 1)));
   }
 
   UUID account() {

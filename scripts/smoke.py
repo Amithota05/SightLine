@@ -43,10 +43,14 @@ def register(c):
     return d
 def admin_login(c):
     d=dict(email=os.environ['ADMIN_EMAIL'],password=os.environ['ADMIN_PASSWORD'])
-    c('login',d,401)
-    d['otp']=otp(os.environ['ADMIN_TOTP'])
-    assert c('login',d)['role']=='ADMIN'
-    c('login',d,401)
+    c('login',dict(d,password='incorrect'),401)
+    nonce=c('login',d)['challenge']
+    c('me',expected=401)
+    verify=dict(nonce=nonce,otp=otp(os.environ['ADMIN_TOTP']))
+    assert c('login/verify',verify)['role']=='ADMIN'
+    c('login/verify',verify,401)
+    c('methods',expected=403)
+    c('mfa/disable',{},403)
 def main():
     a,b,admin=client(),client(),client()
     a('holds',{},401)
@@ -57,13 +61,30 @@ def main():
     a('me',expected=401)
     a('login',d)
     admin_login(admin)
-    admin('email-login',dict(email=os.environ['ADMIN_EMAIL'],emailCode='000000'),400)
     mail=dict(email=d['email'])
-    a('email-code',dict(mail,purpose='login'))
-    login=dict(mail,emailCode=email_code(d['email'],'Sign in'))
+    a('email-code',dict(mail,purpose='login'),400)
     other=client()
-    assert other('email-login',login)['role']=='CUSTOMER'
-    other('email-login',login,400)
+    assert other('login',dict(d,email=d['username'].upper()))['role']=='CUSTOMER'
+    a('methods',dict(kind='Debit',hint='1234567890'),400)
+    a('methods',dict(kind='UPI',hint='test@bank'))
+    method=a('methods')[0]
+    assert not b('methods')
+    b('methods/'+method['id'],expected=404,method='DELETE')
+    a('methods/'+method['id'],method='DELETE')
+    event=dict(title='Sample',venue='Screen '+secrets.token_hex(5),city='Pune',category='Movies',layout='Cinema',capacity=73,age='All ages',language='Hindi',poster='road',minutes=120,description='Test show',price=215)
+    now=dt.datetime.now(dt.timezone.utc)
+    event['startsAt']=(now+dt.timedelta(days=3)).isoformat()
+    admin('admin/events',dict(event,extra=[event['startsAt']]),409)
+    sid=str(admin('admin/events',event)['id'])
+    path='admin/events/'+sid
+    assert len(a('events/'+sid+'/seats')['seats'])==73
+    admin(path+'/edit',dict(title='Revised',description='New details',age='All ages',language='English',edition=1))
+    hold=a('holds',dict(showId=int(sid),label='G1',revision=1))['id']
+    delete=path+'?edition=2&revision=1'
+    admin(delete,expected=409,method='DELETE')
+    a('holds/'+hold,method='DELETE')
+    admin(delete,method='DELETE')
+    a('events/'+sid+'/seats',expected=404)
     a('email-code',dict(mail,purpose='reset'))
     new='Aa!9'+secrets.token_hex(10)
     reset=dict(mail,emailCode=email_code(d['email'],'Reset your password'),password=new,confirm=new)
@@ -104,19 +125,19 @@ def main():
     secret=a('mfa/start',dict(current=d['password']))['secret']
     a('mfa/enable',dict(otp=otp(secret)))
     assert a('me')['mfa']
-    a('logout',{});a('login',d,401)
-    # A valid email alone must never satisfy an enrolled customer's second factor.
-    enrolled=client()
-    enrolled('login',second)
-    seed=enrolled('mfa/start',dict(current=second['password']))['secret']
-    enrolled('mfa/enable',dict(otp=otp(seed)))
-    enrolled('logout',{})
+    a('logout',{})
+    pending=a('login',d)['challenge']
+    a('me',expected=401)
+    b('login/verify',dict(nonce=pending,otp='000000'),401)
+    a('login/verify',dict(nonce=pending,otp='invalid'),401)
+    enrolled=b
     address=second['email']
-    enrolled('email-code',dict(email=address,purpose='login'))
-    enrolled('email-login',dict(email=address,emailCode=email_code(address,'Sign in')),401)
+    seed=b('mfa/start',dict(current=second['password']))['secret']
+    b('mfa/enable',dict(otp=otp(seed)))
+    b('logout',{})
     enrolled('email-code',dict(email=address,purpose='reset'))
     enrolled('reset',dict(email=address,password=new,confirm=new,emailCode=email_code(address,'Reset your password')),401)
     enrolled('me',expected=401)
-    print('PASS: email registration, passwordless login, reset, replay denial, session invalidation')
+    print('PASS: email registration, username and email login, reset, replay denial, session invalidation')
     print('PASS: CSRF, account checks, ownership, roles, admin MFA, reissue, cancellation, Kafka inbox, MFA enrollment')
 if __name__=='__main__':main()

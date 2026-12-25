@@ -12,27 +12,66 @@ import org.springframework.stereotype.Component;
 class Cache {
   private final StringRedisTemplate redis;
 
+  private final java.util.concurrent.ConcurrentHashMap<
+          String, java.util.concurrent.CompletableFuture<String>>
+      fills = new java.util.concurrent.ConcurrentHashMap<>();
+  private final io.micrometer.core.instrument.Counter hits, misses;
+
   Cache(StringRedisTemplate redis) {
+    this(redis, new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+  }
+
+  @org.springframework.beans.factory.annotation.Autowired
+  Cache(StringRedisTemplate redis, io.micrometer.core.instrument.MeterRegistry metrics) {
+    hits = metrics.counter("sightline.availability", "result", "hit");
+    misses = metrics.counter("sightline.availability", "result", "miss");
     this.redis = redis;
   }
 
   String read(String key, Duration ttl, Supplier<String> load) {
+    boolean map = key.startsWith("map:");
+    boolean connected = true;
     try {
       String hit = redis.opsForValue().get(key);
-      if (hit != null) return hit;
-    } catch (DataAccessException e) {
-      return load.get();
+      if (hit != null) {
+        if (map) hits.increment();
+        return hit;
+      }
+    } catch (DataAccessException unavailable) {
+      connected = false;
     }
-    String value = load.get();
+    if (map) misses.increment();
+    // Concurrent local misses share one snapshot. A failed fill never stays in the map.
+    var fill = new java.util.concurrent.CompletableFuture<String>();
+    var existing = fills.putIfAbsent(key, fill);
+    if (existing != null) {
+      try {
+        return existing.join();
+      } catch (java.util.concurrent.CompletionException e) {
+        if (e.getCause() instanceof RuntimeException cause) throw cause;
+        throw e;
+      }
+    }
     try {
-      redis.opsForValue().set(key, value, ttl);
-    } catch (DataAccessException ignored) {
-      /* Advisory only. */
+      String value = load.get();
+      if (connected && fills.get(key) == fill) {
+        try {
+          redis.opsForValue().set(key, value, ttl);
+        } catch (DataAccessException ignored) {
+        }
+      }
+      fill.complete(value);
+      return value;
+    } catch (RuntimeException | Error e) {
+      fill.completeExceptionally(e);
+      throw e;
+    } finally {
+      fills.remove(key, fill);
     }
-    return value;
   }
 
   void forget(String key) {
+    fills.remove(key);
     try {
       redis.delete(key);
     } catch (DataAccessException ignored) {

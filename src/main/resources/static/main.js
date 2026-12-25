@@ -25,9 +25,11 @@ const day = (d) => fmt(d, { weekday: "short", day: "numeric", month: "short" }),
   date = (d) =>
     day(d) + " " + fmt(d, { year: "numeric" }) + " · " + time(d) + " IST";
 const art = (e) =>
-  e.poster.length === 36
-    ? "/api/posters/" + encodeURIComponent(e.poster)
-    : "/img/" + encodeURIComponent(e.poster) + ".webp";
+  ["cricket", "football"].includes(e.poster)
+    ? "/img/" + e.poster + ".svg"
+    : e.poster.length === 36
+      ? "/api/posters/" + encodeURIComponent(e.poster)
+      : "/img/" + encodeURIComponent(e.poster) + ".webp";
 const cityOf = (e) => e.venue.split(",").pop().trim();
 const categories = {
   All: "grid-2x2",
@@ -37,6 +39,7 @@ const categories = {
   Theatre: "drama",
   Workshops: "paintbrush",
   Food: "utensils",
+  Sports: "ticket",
 };
 let cfg = {},
   events = [],
@@ -81,6 +84,7 @@ function openPanel(name, title, wide = false) {
   dispose?.();
   dispose = null;
   screen = name;
+  modal.classList.toggle("arrive", name === "auth");
   text("#heading", title);
   text("#error", "");
   content.replaceChildren();
@@ -124,11 +128,12 @@ async function api(
       user &&
       ![
         "login",
-        "email-login",
+        "login/verify",
         "reset",
         "password",
         "mfa/start",
         "mfa/enable",
+        "mfa/disable",
       ].includes(path)
     ) {
       user = null;
@@ -154,6 +159,8 @@ async function api(
   return result;
 }
 function profile() {
+  $("#studio").hidden = user?.role !== "ADMIN";
+  $("#tickets").hidden = user?.role === "ADMIN";
   $("#profile").innerHTML = user
     ? icon("user") + `<span>${esc(user.displayName || user.username)}</span>`
     : "Sign in";
@@ -170,18 +177,16 @@ function account() {
   openPanel("account", user.displayName || "@" + user.username);
   content.innerHTML =
     `<p>${esc(user.email)} · ${user.role === "ADMIN" ? "Administrator" : "Customer"}</p>` +
-    (user.role === "ADMIN"
-      ? row(
-          "briefcase-business",
-          "Admin dashboard",
-          "to:admin",
-          "Create events, review sales and payments",
-        )
+    (user.role === "CUSTOMER"
+      ? `<button class="item" role="switch" aria-checked="${user.mfa}" data-act="${user.mfa ? "disable" : "mfa"}">${icon("shield-check")}<span>Want to authenticate yourself?<small>Google Authenticator · ${user.mfa ? "Enabled" : "Optional"}</small></span><i class="toggle"></i></button>` +
+        row("wallet", "Payment methods", "methods", "Saved references only")
       : "") +
     row("user", "Edit profile", "edit", user.city || "Choose your home city") +
     row("ticket", "My tickets", "to:tickets") +
     row("heart", "Saved events", "to:saved") +
-    row("wallet", "Payments & refunds", "to:payments") +
+    (cfg.payment === "DEMO"
+      ? ""
+      : row("wallet", "Payments & refunds", "to:payments")) +
     row("bell", "Notifications", "to:inbox") +
     row(
       "shield-check",
@@ -308,24 +313,39 @@ async function signedIn(account) {
   notice("Welcome, " + (user.displayName || user.username) + "!");
 }
 
-function emailEntry(purpose, email) {
+function emailEntry(email) {
   formPanel(
-    purpose === "login" ? "Sign in by email" : "Reset password",
+    "Reset password",
     field(
       "email",
       "Account email",
       "email",
-      email,
+      email.includes("@") ? email : "",
       'required autocomplete="email"',
-    ) +
-      (purpose === "login"
-        ? "<small>For customer accounts. Administrators use a password and authenticator.</small>"
-        : ""),
+    ),
     "Send email code",
-    (data, form) => requestEmailCode(purpose, data, form),
+    (data, form) => requestEmailCode("reset", data, form),
   );
 }
-
+async function login(data) {
+  const result = await api("login", data);
+  if (!result.challenge) return signedIn(result);
+  formPanel(
+    "Verify your sign-in",
+    "<p>Enter the current code from your authenticator app.</p>" +
+      field(
+        "otp",
+        "Authenticator code",
+        "text",
+        "",
+        "required autocomplete=one-time-code inputmode=numeric pattern=[0-9]{6} maxlength=6",
+      ),
+    "Verify and sign in",
+    async (d) =>
+      signedIn(await api("login/verify", { ...d, nonce: result.challenge })),
+  );
+  $("#content input").focus();
+}
 async function requestEmailCode(purpose, data, source) {
   const reset = purpose === "reset",
     register = purpose === "register";
@@ -345,11 +365,7 @@ async function requestEmailCode(purpose, data, source) {
       (reset ? passFields() : "") +
       (register ? "" : otp()) +
       '<button type="button" class="link" id="resend"></button>',
-    reset
-      ? "Update password"
-      : register
-        ? "Verify & create account"
-        : "Verify & sign in",
+    reset ? "Update password" : "Verify & create account",
     async (values, form) => {
       const payload = { ...data, ...values };
       if (reset) {
@@ -358,9 +374,7 @@ async function requestEmailCode(purpose, data, source) {
         await signOut(false);
         notice("Password updated. Sign in with your new password.");
       } else {
-        await signedIn(
-          await api(register ? "register" : "email-login", payload),
-        );
+        await signedIn(await api("register", payload));
       }
     },
   );
@@ -461,7 +475,10 @@ function grid(list) {
   return `<div class="cards">${list.map(card).join("")}</div>`;
 }
 function home() {
-  const list = available(),
+  const list = available().filter(
+      (e, i, arr) =>
+        e.category !== "Movies" || arr.findIndex((m) => sameMovie(m, e)) === i,
+    ),
     isFiltered =
       $("#query").value.trim() ||
       category !== "All" ||
@@ -501,18 +518,44 @@ function filters() {
   for (const [k, v] of Object.entries({ budget, sort, when }))
     content.querySelector("select[name=" + k + "]").value = v;
 }
+function sameMovie(a, b) {
+  return (
+    a.category === "Movies" &&
+    a.title === b.title &&
+    a.venue === b.venue &&
+    a.language === b.language
+  );
+}
+function slots(e) {
+  if (e.category !== "Movies") return "";
+  const list = events.filter((x) => sameMovie(x, e));
+  return (
+    '<h3>Showtimes · IST</h3><div class="slots">' +
+    list
+      .map(
+        (x) =>
+          `<a class="${x.id === e.id ? "dark" : "outline"}" href="#event/${x.id}">${day(x.starts_at)} · ${time(x.starts_at)}</a>`,
+      )
+      .join("") +
+    "</div>"
+  );
+}
 function details(e) {
   const related = events
     .filter(
       (x) =>
-        x.id !== e.id && (x.category === e.category || cityOf(x) === cityOf(e)),
+        x.id !== e.id &&
+        !sameMovie(x, e) &&
+        (x.category === e.category || cityOf(x) === cityOf(e)),
     )
     .slice(0, 4);
   main.innerHTML = `<a href="#home" class="back">${icon("arrow-left")} All events</a>
  <div class="detail"><section><div class="poster"><img alt="" src="${art(e)}">${fav(e)}</div><div class="actions"><span class="pill">${esc(e.category)}</span><span>${esc(e.language)} · ${e.minutes} min · ${esc(e.age)}</span></div>
  <h2>About this event</h2><p>${esc(e.description)}</p></section>
  <aside class="box"><h1>${esc(e.title)}</h1><p>${icon("calendar-days")}${date(e.starts_at)}</p><p>${icon("map-pin")}${esc(e.venue)}</p><hr><p>Starting from <strong>${money(e.base_price)}</strong></p>
- ${nav("Choose seats", "seats/" + e.id, "primary", "arrow-right")}<button data-act="share" class="link">${icon("share-2")} Share event</button></aside></div>
+ <p>${e.capacity} ${e.layout === "Ground" ? "standing passes · No assigned seats" : "seats · " + esc(e.layout)}</p>${slots(e)}
+ ${user?.role === "ADMIN" ? adminButtons(e) : ""}
+ ${nav(e.layout === "Ground" ? "Choose pass" : "Choose seats", "seats/" + e.id, "primary", "arrow-right")}<button data-act="share" class="link">${icon("share-2")} Share event</button></aside></div>
  ${related.length ? ' <h2 class="section">You might also like</h2>' + grid(related) : ""}`;
 }
 
@@ -527,13 +570,16 @@ function openAuth(register = false, after) {
   text("#submit", register ? "Send email code" : "Sign in");
   text(
     "#switch",
-    register ? "Already registered? Sign in" : "New here? Create account",
+    register ? "Already registered? Sign in" : "Create new account",
   );
   $("#switch").onclick = () => openAuth(!register, after);
-  $("#otp").hidden = $("#forgot").hidden = register;
-  $("#emailLogin").hidden = register;
-  $("#emailLogin").onclick = () => emailEntry("login", fields.email.value);
-  $("#forgot").onclick = () => emailEntry("reset", fields.email.value);
+  $("#forgot").hidden = register;
+  if (!register) {
+    text("#identity", "Username or email");
+    fields.email.type = "text";
+    fields.email.autocomplete = "username";
+  }
+  $("#forgot").onclick = () => emailEntry(fields.email.value);
   const feedback = (el, msg, good = false) => {
     el.nextElementSibling.className = good ? "good" : "bad";
     el.nextElementSibling.textContent = msg;
@@ -606,11 +652,69 @@ function openAuth(register = false, after) {
     try {
       const data = Object.fromEntries(new FormData(form));
       if (register) await requestEmailCode("register", data, form);
-      else await signedIn(await api("login", data));
+      else await login(data);
     } catch (err) {
       problem(err);
     } finally {
       submit.disabled = false;
     }
   };
+}
+
+function ask(title, message, yes) {
+  formPanel(
+    title,
+    `<p>${esc(message)}</p><button type="button" class="outline" id="no">Cancel</button>`,
+    "Yes",
+    async () => {
+      await yes();
+      modal.close();
+    },
+  );
+  $("#no").onclick = () => modal.close();
+  $("#no").focus();
+}
+async function methods() {
+  const list = await api("methods");
+  openPanel("methods", "Payment methods");
+  content.innerHTML =
+    "<p>Private references for your account. No money will be charged.</p>" +
+    list
+      .map(
+        (m) =>
+          `<div class="between method"><strong>${esc(m.kind)} · ${m.kind === "UPI" ? "" : "•••• "}${esc(m.hint)}</strong><button class="link" data-act="remove-method:${m.id}">Remove</button></div>`,
+      )
+      .join("") +
+    '<button class="primary" data-act="add-method">Add payment method</button>';
+}
+function addMethod() {
+  formPanel(
+    "Save a reference",
+    '<label>Method<select name="kind"><option>UPI</option><option>Debit</option><option>Credit</option></select></label><div id="hint"></div><small>Never enter a full card number, PIN or CVV.</small>',
+    "Save reference",
+    async (d) => {
+      await api("methods", d);
+      await methods();
+      notice("Reference saved.");
+    },
+  );
+  const type = $("#content select");
+  type.onchange = () =>
+    ($("#hint").innerHTML =
+      type.value === "UPI"
+        ? field(
+            "hint",
+            "UPI ID",
+            "text",
+            "",
+            "required maxlength=97 autocomplete=off",
+          )
+        : field(
+            "hint",
+            "Last four digits only",
+            "text",
+            "",
+            "required maxlength=4 pattern=[0-9]{4} inputmode=numeric autocomplete=off",
+          ));
+  type.onchange();
 }

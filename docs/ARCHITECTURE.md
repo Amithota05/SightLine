@@ -35,17 +35,21 @@ A failed publish stays in the outbox. A failed consumer gets three delayed attem
 
 ## HTTP interface
 
-All paths below are relative to `/api`. First GET /api/csrf and keep the returned session cookie. Send its token in X-CSRF-Token on every browser write. Only the dedicated signed webhook uses a different authorization mechanism. Send JSON except for poster uploads. Registration and login set a 24-hour, HTTP-only, SameSite Strict session cookie. The database stores a digest of the session token. The API serves the UI on the same origin. There is no cross-origin allowance.
+All paths below are relative to `/api`. First GET /api/csrf and keep the returned session cookie. Send its token in X-CSRF-Token on every browser write. Only the dedicated signed webhook uses a different authorization mechanism. Send JSON except for poster uploads. Completed registration and login set a 24-hour, HTTP-only, SameSite Strict session cookie. The database stores a digest of the session token. The API serves the UI on the same origin. There is no cross-origin allowance.
 
 | Method and path | Request or result |
 | --- | --- |
 | GET /events | Future events with ID, start and revision |
 | GET /events/{id}/seats | Public seat map with label, price, state and show revision |
 | POST /availability | `{"field":"username","value":"alex"}` or field `email` |
-| POST /email-code | email, purpose (register, login or reset), username for registration |
+| POST /email-code | email, purpose (register or reset), username for registration |
 | POST /register | username, email, password, confirm and emailCode |
-| POST /email-login | email, emailCode and otp when MFA is enabled. Customers only |
-| POST /login | Email and password |
+| POST /login | The email field accepts either username or email. Submit password too. Returns the user or a three-minute challenge |
+| POST /login/verify | The same session submits nonce (the returned challenge) and otp. Only successful verification signs in an enrolled account |
+| POST /mfa/disable | Current password and authenticator code. Customers only |
+| GET or POST /methods · DELETE /methods/{id} | Customer references with an owner policy. Body contains kind and hint |
+| POST /admin/events/{id}/edit | Update title, description, age and language with edition check |
+| DELETE /admin/events/{id} | Archive one unused show. Pass revision and edition in the query string |
 | GET /me · POST /logout | Read or revoke the current session |
 | GET /holds | Restore the account's live lease and remaining milliseconds |
 | POST /holds | `{"showId":1,"label":"F6","revision":1}` |
@@ -79,4 +83,6 @@ Expect 400 for invalid input, 401 for missing sessions, 403 for insufficient per
 
 The two aisles follow columns 3 and 9. Rows rise by 19 cm and advance 1.06 m. After a seat click, the optional viewer loads a Three.js auditorium. A perspective camera is positioned at the seat's eye height and aimed at the stage. Dragging changes camera yaw and pitch. Zoom changes the field of view. Cinema mode uses a wider screen, while concert mode adds lighting, trusses, speakers and a stage. Browser resources are released when the dialog closes.
 
-If WebGL is unavailable, a Canvas pinhole projection uses the same row and aisle model. Both views use fictional dimensions and cannot predict real obstructions. The current inventory has one fixed seating layout, even for newly created events.
+If WebGL is unavailable, a Canvas pinhole projection uses the same row and aisle model. Both views use fictional dimensions and cannot predict real obstructions. Numbered inventory supports up to 26 rows of 12, including a partial final row. A stadium represents one saleable stand. An open ground supports 1–999 general passes. The API returns a count instead of numbered seats and expects GA in the hold request. PostgreSQL allocates an internal inventory unit with FOR UPDATE SKIP LOCKED. Ticket and notification views hide the internal identifier.
+
+Each showtime is a separate event row. Movie slots are grouped by title, venue and language in the client. A venue advisory lock serializes checks for overlapping movie times. Include the screen name in the venue when a multiplex has several screens. Edits have an edition counter distinct from the scheduling revision. An archive retains history and refuses active bookings, live holds and unresolved payments.

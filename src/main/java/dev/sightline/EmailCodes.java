@@ -15,7 +15,7 @@ import org.springframework.stereotype.Service;
 class EmailCodes {
   enum Purpose {
     REGISTER("Verify your email"),
-    LOGIN("Sign in to Sightline"),
+
     RESET("Reset your password");
     final String title;
 

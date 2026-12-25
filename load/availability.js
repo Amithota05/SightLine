@@ -21,7 +21,7 @@ export const options = {
 export default function () {
   const r = http.get(base + "/api/events/" + (__ENV.SHOW || 1) + "/seats");
   check(r, {
-    "valid 96-seat map": (x) =>
-      x.status === 200 && x.json("seats").length === 96,
+    "valid inventory": (x) =>
+      x.status === 200 && x.json("seats").length === Number(__ENV.CAPACITY || 96),
   });
 }

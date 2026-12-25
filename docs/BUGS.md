@@ -68,5 +68,18 @@ The separate Redis and Kafka outage drills were run on version 1. Version 2 also
 - Availability hints intentionally reveal whether a username or email is registered. The IP limiter falls back to per-process counters during Redis outages. Use fictitious data. A public deployment should revisit this disclosure, review previously unverified accounts, harden request limits and provide an audited recovery procedure for lost authenticators.
 - Local Compose uses HTTP on loopback and plaintext internal networking. Public use requires TLS, secure cookies, managed secrets, service authentication and infrastructure hardening.
 - One Kafka broker and one PostgreSQL instance are single points of failure. The outbox retries transient publication failures. Permanent broker data loss after acknowledgement, failover, backups and multi-region recovery have not been tested.
-- The outbox relay publishes serially and the reschedule transaction touches every active booking. Scale testing is needed for larger venues. All events share one layout. Notification and outbox history need retention policies for sustained operation.
+- The outbox relay publishes serially and the reschedule transaction touches every active booking. Scale testing is needed for larger venues. Stadium maps represent a stand and previews use simulated geometry. Notification and outbox history need retention policies for sustained operation.
 - The test suite covers the listed scenarios. It cannot prove universal consistency, guarantee zero defects or establish a production service level.
+
+## Version 2.6 review
+
+| Risk or regression | Change | Check |
+| --- | --- | --- |
+| The earlier email-only path could conflict with password-first login | Removed the login purpose and endpoint. A session-bound nonce follows the password check | Invalid email-code purpose rejected. Second browser cannot complete the first browser's challenge |
+| Login form showed authenticator to all users | Render the second screen only after a successful password check for enrolled users | Browser journeys for ordinary customers, enrolled customers and admin |
+| New booking flow still assumed eight rows | Generate inventory from the per-show capacity and draw the rows present | Partial row, theatre, cinema, sports and general admission checks |
+| Ground reservations could expose internal labels | Return aggregate availability, show GA on passes and use general admission in messages | Browser, service and concurrent capacity tests |
+| An archive could race a hold or detach sold tickets | Exclusive show lock and checks for holds, live tickets and unresolved payments | Rejected deletion while held, verified archive after release |
+| Extra cinema showtimes could overlap | Check screen and duration in one transaction under a venue lock | Duplicate slot rejected |
+| Cross-account payment reference deletion | Owner predicate and PostgreSQL policy on preferences | Other account received 404 |
+| Tests requested a second reset during cooldown | Use an independent enrolled fixture | Repeated HTTP smoke tests passed with cooldown intact |

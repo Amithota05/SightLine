@@ -65,8 +65,8 @@ class Reservations {
   List<Map<String, Object>> events() {
     return db.queryForList(
         """
-SELECT id,title,venue,kind,starts_at,revision,category,description,minutes,language,age,poster,base_price FROM shows
-WHERE starts_at>now() ORDER BY starts_at
+SELECT id,title,venue,kind,starts_at,revision,category,description,minutes,language,age,poster,base_price,layout,capacity,edition FROM shows
+WHERE NOT archived AND starts_at>now() ORDER BY starts_at,id
 """);
   }
 
@@ -85,12 +85,14 @@ WHERE starts_at>now() ORDER BY starts_at
         db.queryForList(
             """
 SELECT json_build_object('revision',e.revision,'startsAt',e.starts_at,
-  'seats',json_agg(json_build_object('label',s.label,'price',s.price,'state',
+  'seats',CASE WHEN e.layout='Ground' THEN
+  json_build_array(json_build_object('available',count(*) FILTER(WHERE b.id IS NULL AND (s.hold_until IS NULL OR s.hold_until<=now()))))
+  ELSE json_agg(json_build_object('label',s.label,'price',s.price,'state',
     CASE WHEN b.id IS NOT NULL THEN 'booked' WHEN s.hold_until>now() THEN 'held'
-    ELSE 'open' END) ORDER BY left(s.label,1),substring(s.label,2)::int))::text
+    ELSE 'open' END) ORDER BY left(s.label,1),substring(s.label,2)::int) END)::text
 FROM shows e JOIN seats s ON s.show_id=e.id
 LEFT JOIN bookings b ON b.show_id=s.show_id AND b.label=s.label AND b.cancelled_at IS NULL
-WHERE e.id=? AND e.starts_at>now() GROUP BY e.id
+WHERE e.id=? AND NOT e.archived AND e.starts_at>now() GROUP BY e.id
 """,
             String.class,
             show);
@@ -103,7 +105,7 @@ WHERE e.id=? AND e.starts_at>now() GROUP BY e.id
   private Show event(int id, boolean exclusive) {
     var rows =
         db.query(
-            "SELECT title,revision,starts_at FROM shows WHERE id=? "
+            "SELECT title,revision,starts_at FROM shows WHERE id=? AND NOT archived "
                 + (exclusive ? "FOR UPDATE" : "FOR SHARE"),
             (r, n) -> new Show(r.getString(1), r.getInt(2), r.getTimestamp(3).toInstant()),
             id);
@@ -144,10 +146,10 @@ WHERE e.id=? AND e.starts_at>now() GROUP BY e.id
   List<Lease> current(UUID user) {
     return db.query(
         """
-        SELECT hold_id,show_id,label,revision,hold_until,
-          extract(epoch from (hold_until-clock_timestamp()))*1000
-        FROM seats JOIN shows ON shows.id=show_id WHERE holder=? AND hold_until>clock_timestamp()
-        """,
+SELECT hold_id,show_id,CASE WHEN layout='Ground' THEN 'GA' ELSE label END,revision,hold_until,
+  extract(epoch from (hold_until-clock_timestamp()))*1000
+FROM seats JOIN shows ON shows.id=show_id WHERE holder=? AND hold_until>clock_timestamp()
+""",
         (r, n) ->
             new Lease(
                 r.getObject(1, UUID.class),
@@ -159,8 +161,43 @@ WHERE e.id=? AND e.starts_at>now() GROUP BY e.id
         user);
   }
 
-  Lease hold(UUID user, Choice c) {
-    if (c.label == null || !c.label.matches("[A-H](?:[1-9]|1[0-2])") || c.revision < 1)
+  Lease hold(UUID user, Choice request) {
+    if ("GA".equals(request.label)) {
+      // Allocate an unnumbered pass under a database lock. Concurrent requests skip locked units.
+      Lease pass =
+          scope.internal(
+              () -> {
+                var e = event(request.showId, false);
+                if (e.revision != request.revision)
+                  throw Problem.conflict("Check the updated event.");
+                db.queryForObject(
+                    "SELECT id FROM accounts WHERE id=? FOR UPDATE", UUID.class, user);
+                var ids =
+                    db.queryForList(
+                        """
+SELECT s.label FROM seats s JOIN shows e ON e.id=s.show_id
+WHERE s.show_id=? AND e.layout='Ground' AND (s.hold_until IS NULL OR s.hold_until<=clock_timestamp())
+AND NOT EXISTS(SELECT FROM bookings b WHERE b.show_id=s.show_id AND b.label=s.label AND b.cancelled_at IS NULL)
+LIMIT 1 FOR UPDATE OF s SKIP LOCKED
+""",
+                        String.class,
+                        request.showId);
+                if (ids.isEmpty()) throw Problem.conflict("No passes available.");
+                return reserve(user, new Choice(request.showId, ids.getFirst(), request.revision));
+              });
+      cache.forget(mapKey(request.showId));
+      return new Lease(pass.id, pass.showId, "GA", pass.revision, pass.expiresAt, pass.remainingMs);
+    }
+    if (Boolean.TRUE.equals(
+        db.queryForObject(
+            "SELECT EXISTS(SELECT FROM shows WHERE id=? AND layout='Ground')",
+            Boolean.class,
+            request.showId))) throw Problem.invalid("Choose general admission.");
+    return reserve(user, request);
+  }
+
+  private Lease reserve(UUID user, Choice c) {
+    if (c.label == null || !c.label.matches("[A-Z][1-9][0-9]{0,2}") || c.revision < 1)
       throw Problem.invalid("Invalid seat or event version.");
     UUID token = UUID.randomUUID();
     cache.acquire(lock(c), token.toString(), duration);
@@ -205,6 +242,14 @@ SELECT EXISTS(SELECT FROM bookings WHERE show_id=? AND label=? AND cancelled_at 
       cache.release(lock(c), token.toString());
       throw ex;
     }
+  }
+
+  private String ticketLabel(Choice choice) {
+    return Boolean.TRUE.equals(
+            db.queryForObject(
+                "SELECT layout='Ground' FROM shows WHERE id=?", Boolean.class, choice.showId))
+        ? "General admission"
+        : choice.label;
   }
 
   // Re-derive the seat from the token. A retry can arrive after the hold has become a booking.
@@ -264,7 +309,12 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
                 notify(
                     token,
                     "CONFIRMED",
-                    e.title + " · " + c.label + " confirmed for " + IST.format(e.date) + ".");
+                    e.title
+                        + " · "
+                        + ticketLabel(c)
+                        + " confirmed for "
+                        + IST.format(e.date)
+                        + ".");
               }
               clear(c);
               return new Receipt(token);
@@ -310,7 +360,7 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
           if (changed == 0) throw Problem.conflict("No active booking.");
           revoke(id);
           db.update("UPDATE payments SET status='REFUND_DUE' WHERE id=? AND status='PAID'", id);
-          notify(id, "CANCELLED", e.title + " · " + c.label + " cancelled.");
+          notify(id, "CANCELLED", e.title + " · " + ticketLabel(c) + " cancelled.");
           return true;
         });
   }
@@ -331,6 +381,7 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
               || date.isAfter(now.plus(Duration.ofDays(3650))))
             throw Problem.invalid(
                 "Choose a different future date within ten years for an upcoming event.");
+          Catalog.checkTime(db, showId, date);
           Show next = new Show(old.title, old.revision + 1, date);
           db.update(
               "UPDATE shows SET starts_at=?,revision=? WHERE id=?",
@@ -371,7 +422,7 @@ SELECT EXISTS(SELECT FROM bookings WHERE id=? AND account_id=? AND cancelled_at 
   private List<Map<String, Object>> findHistory(UUID user) {
     return db.queryForList(
         """
-SELECT b.id,b.label,b.price,b.cancelled_at,b.show_id,e.title,e.venue,e.poster,
+SELECT b.id,CASE WHEN e.layout='Ground' THEN 'GA' ELSE b.label END AS label,b.price,b.cancelled_at,b.show_id,e.layout,e.title,e.venue,e.poster,
        t.ticket_id,t.starts_at,t.revision,(t.starts_at>now()) AS upcoming
 FROM bookings b JOIN shows e ON e.id=b.show_id
 JOIN LATERAL (SELECT * FROM tickets WHERE booking_id=b.id ORDER BY revision DESC LIMIT 1) t ON true
