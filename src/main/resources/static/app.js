@@ -13,13 +13,6 @@ async function render(scroll = true) {
   if (scroll) window.scrollTo(0, 0);
   if (route !== "home") $("#query").value = "";
   const e = events.find((x) => x.id === Number(id));
-  if (route === "reset") {
-    history.replaceState(null, "", "/#home");
-    route = "home";
-    home();
-    resetPassword(id);
-    return;
-  }
   if (
     ["saved", "tickets", "payments", "admin", "inbox"].includes(route) &&
     !user

@@ -1,5 +1,6 @@
 """HTTP smoke checks. Use a disposable DEMO database. Creates users and moves event 3."""
 import base64, datetime as dt, hashlib, hmac, http.cookiejar, json, os, secrets, struct, time
+from inbox import email_code
 import urllib.error, urllib.request
 BASE = "http://127.0.0.1:" + os.getenv("APP_PORT", "8080") + "/api/"
 def otp(secret):
@@ -31,9 +32,14 @@ def register(c):
     c('register',dict(d,confirm='bad'),400)
     c('register',dict(d,password='weak',confirm='weak'),400)
     assert not c('availability',dict(field='username',value=name))['taken']
-    assert c('register',d)['role']=='CUSTOMER'
+    c('register',d,400)
+    request=dict(email=d['email'],username=name,purpose='register')
+    c('email-code',request)
+    c('email-code',request,429)
+    code=email_code(d['email'],'Verify your email')
+    assert c('register',dict(d,emailCode=code))['role']=='CUSTOMER'
     assert c('availability',dict(field='email',value=d['email'].upper()))['taken']
-    c('register',dict(d,username=name.upper()),409)
+    c('email-code',request,409)
     return d
 def admin_login(c):
     d=dict(email=os.environ['ADMIN_EMAIL'],password=os.environ['ADMIN_PASSWORD'])
@@ -44,13 +50,30 @@ def admin_login(c):
 def main():
     a,b,admin=client(),client(),client()
     a('holds',{},401)
-    d=register(a);register(b)
+    d=register(a);second=register(b)
     a('admin/events',{},403)
     a('admin/payments',expected=403)
     a('logout',{})
     a('me',expected=401)
     a('login',d)
     admin_login(admin)
+    admin('email-login',dict(email=os.environ['ADMIN_EMAIL'],emailCode='000000'),400)
+    mail=dict(email=d['email'])
+    a('email-code',dict(mail,purpose='login'))
+    login=dict(mail,emailCode=email_code(d['email'],'Sign in'))
+    other=client()
+    assert other('email-login',login)['role']=='CUSTOMER'
+    other('email-login',login,400)
+    a('email-code',dict(mail,purpose='reset'))
+    new='Aa!9'+secrets.token_hex(10)
+    reset=dict(mail,emailCode=email_code(d['email'],'Reset your password'),password=new,confirm=new)
+    a('reset',reset)
+    a('reset',reset,400)
+    a('me',expected=401)
+    other('me',expected=401)
+    a('login',d,401)
+    d.update(password=new,confirm=new)
+    a('login',d)
     original=next(e for e in a('events') if e['id']==3)
     choice=dict(showId=3,label='H12',revision=original['revision'])
     hold=a('holds',choice)['id']
@@ -82,5 +105,18 @@ def main():
     a('mfa/enable',dict(otp=otp(secret)))
     assert a('me')['mfa']
     a('logout',{});a('login',d,401)
+    # A valid email alone must never satisfy an enrolled customer's second factor.
+    enrolled=client()
+    enrolled('login',second)
+    seed=enrolled('mfa/start',dict(current=second['password']))['secret']
+    enrolled('mfa/enable',dict(otp=otp(seed)))
+    enrolled('logout',{})
+    address=second['email']
+    enrolled('email-code',dict(email=address,purpose='login'))
+    enrolled('email-login',dict(email=address,emailCode=email_code(address,'Sign in')),401)
+    enrolled('email-code',dict(email=address,purpose='reset'))
+    enrolled('reset',dict(email=address,password=new,confirm=new,emailCode=email_code(address,'Reset your password')),401)
+    enrolled('me',expected=401)
+    print('PASS: email registration, passwordless login, reset, replay denial, session invalidation')
     print('PASS: CSRF, account checks, ownership, roles, admin MFA, reissue, cancellation, Kafka inbox, MFA enrollment')
 if __name__=='__main__':main()

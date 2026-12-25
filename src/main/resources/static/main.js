@@ -122,7 +122,14 @@ async function api(
     if (
       res.status === 401 &&
       user &&
-      !["login", "reset", "password", "mfa/start", "mfa/enable"].includes(path)
+      ![
+        "login",
+        "email-login",
+        "reset",
+        "password",
+        "mfa/start",
+        "mfa/enable",
+      ].includes(path)
     ) {
       user = null;
       saved = [];
@@ -290,31 +297,109 @@ async function signOut(remote = true) {
   resetFilters();
   go("home");
 }
-function forgot() {
+async function signedIn(account) {
+  user = account;
+  modal.close();
+  city = user.city || "";
+  resetFilters();
+  await pullAccount();
+  await restore();
+  go(user.role === "ADMIN" ? "admin" : "home");
+  notice("Welcome, " + (user.displayName || user.username) + "!");
+}
+
+function emailEntry(purpose, email) {
   formPanel(
-    "Reset password",
-    field("email", "Account email", "email"),
-    "Email reset link",
-    async (d) => {
-      await api("forgot", d);
-      openPanel("sent", "Check your email");
-      content.innerHTML =
-        '<p>If the address is registered, a link will arrive shortly. It expires in 15 minutes.</p><button class="outline" data-act="account">Back to sign in</button>';
-    },
+    purpose === "login" ? "Sign in by email" : "Reset password",
+    field(
+      "email",
+      "Account email",
+      "email",
+      email,
+      'required autocomplete="email"',
+    ) +
+      (purpose === "login"
+        ? "<small>For customer accounts. Administrators use a password and authenticator.</small>"
+        : ""),
+    "Send email code",
+    (data, form) => requestEmailCode(purpose, data, form),
   );
 }
-function resetPassword(token) {
+
+async function requestEmailCode(purpose, data, source) {
+  const reset = purpose === "reset",
+    register = purpose === "register";
+  const request = { purpose, email: data.email, username: data.username };
+  await api("email-code", request);
+  if (!source.isConnected || !modal.open) return;
   formPanel(
-    "Choose a password",
-    passFields() + otp(),
-    "Update password",
-    async (d) => {
-      await api("reset", { ...d, token });
-      await signOut();
-      notice("Password changed. Sign in again.");
+    "Check your email",
+    `<p class="delivery">${register ? "We requested a code for" : "If eligible, you’ll receive a code at"} <strong>${esc(data.email)}</strong>. It expires in 5 minutes.</p>` +
+      field(
+        "emailCode",
+        "Six-digit email code",
+        "text",
+        "",
+        "required inputmode='numeric' autocomplete='one-time-code' pattern='[0-9]{6}' maxlength='6'",
+      ) +
+      (reset ? passFields() : "") +
+      (register ? "" : otp()) +
+      '<button type="button" class="link" id="resend"></button>',
+    reset
+      ? "Update password"
+      : register
+        ? "Verify & create account"
+        : "Verify & sign in",
+    async (values, form) => {
+      const payload = { ...data, ...values };
+      if (reset) {
+        await api("reset", payload);
+        modal.close();
+        await signOut(false);
+        notice("Password updated. Sign in with your new password.");
+      } else {
+        await signedIn(
+          await api(register ? "register" : "email-login", payload),
+        );
+      }
     },
   );
+  const button = $("#resend"),
+    input = $("[name=emailCode]");
+  input.focus();
+  let until = Date.now() + 30000;
+  function tick() {
+    const seconds = Math.ceil((until - Date.now()) / 1000);
+    button.disabled = seconds > 0;
+    button.textContent = !Number.isFinite(seconds)
+      ? "Sending…"
+      : seconds > 0
+        ? "Resend in " + seconds + "s"
+        : "Resend code";
+  }
+  tick();
+  const timer = setInterval(tick, 1000);
+  dispose = () => clearInterval(timer);
+  button.onclick = async () => {
+    until = Infinity;
+    button.disabled = true;
+    try {
+      await api("email-code", request);
+      until = Date.now() + 30000;
+      if (!button.isConnected) return;
+      text("#error", "");
+      input.value = "";
+      input.focus();
+      notice("Check your inbox for the latest code.");
+    } catch (e) {
+      until = 0;
+      problem(e);
+    } finally {
+      tick();
+    }
+  };
 }
+
 function customer() {
   if (!user) {
     openAuth();
@@ -439,14 +524,16 @@ function openAuth(register = false, after) {
   $("#uname").hidden = $("#match").hidden = !register;
   fields.username.required = fields.confirm.required = register;
   fields.password.autocomplete = register ? "new-password" : "current-password";
-  text("#submit", register ? "Create account" : "Sign in");
+  text("#submit", register ? "Send email code" : "Sign in");
   text(
     "#switch",
     register ? "Already registered? Sign in" : "New here? Create account",
   );
   $("#switch").onclick = () => openAuth(!register, after);
   $("#otp").hidden = $("#forgot").hidden = register;
-  $("#forgot").onclick = forgot;
+  $("#emailLogin").hidden = register;
+  $("#emailLogin").onclick = () => emailEntry("login", fields.email.value);
+  $("#forgot").onclick = () => emailEntry("reset", fields.email.value);
   const feedback = (el, msg, good = false) => {
     el.nextElementSibling.className = good ? "good" : "bad";
     el.nextElementSibling.textContent = msg;
@@ -517,17 +604,9 @@ function openAuth(register = false, after) {
     const submit = fields.namedItem("submit");
     submit.disabled = true;
     try {
-      user = await api(
-        register ? "register" : "login",
-        Object.fromEntries(new FormData(form)),
-      );
-      modal.close();
-      city = user.city || "";
-      resetFilters();
-      await pullAccount();
-      await restore();
-      go(user.role === "ADMIN" ? "admin" : "home");
-      notice("Welcome, " + (user.displayName || user.username) + "!");
+      const data = Object.fromEntries(new FormData(form));
+      if (register) await requestEmailCode("register", data, form);
+      else await signedIn(await api("login", data));
     } catch (err) {
       problem(err);
     } finally {

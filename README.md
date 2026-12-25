@@ -6,6 +6,14 @@ Java 21 · Spring Boot 4.2.1 · PostgreSQL 17 · Redis · Apache Kafka · Three.
 
 [Architecture](docs/ARCHITECTURE.md) · [Payments](docs/PAYMENTS.md) · [Security controls](docs/SECURITY.md) · [Test results](docs/TESTING.md) · [Bug review](docs/BUGS.md) · [Image credits](docs/CREDITS.md)
 
+## Email verification in 2.1.0
+
+New customers verify their address before account creation. Select **Sign in with email code** for passwordless customer login or **Forgot password?** for recovery. In the default development stack, open [Mailpit](http://localhost:8025) in a second tab and copy the six digits from the matching message. Use synthetic email addresses locally. Real email delivery requires SMTP configuration.
+
+Each code works once for its requested action. It expires after five minutes or five incorrect submissions. After 30 seconds you can request a replacement. Only the latest code works. Enrolled customers also enter their authenticator code. If that step fails after a valid email code, request fresh codes. Administrators continue to use password and TOTP.
+
+For an existing v2 installation, keep the same project directory, volumes and private .env. Run `docker compose up -d --build` and reload the page. Existing passwords keep working. Old reset links expire on upgrade. Redis and SMTP are required for email flows.
+
 ## Start on Windows
 
 Open Docker Desktop using Linux containers, extract the archive and open a PowerShell terminal in the folder containing this README. The project uses a fresh Compose name, **sightline-v2**, to keep earlier databases separate. Stop any older app currently occupying port 8080. No host Java, npm or Maven installation is needed for the Compose build.
@@ -48,10 +56,10 @@ Admin credentials are bootstrapped at first startup. Modifying the initial passw
 | Password recovery | Use **Forgot password?** and open [Mailpit](http://localhost:8025) locally. The demo mail server catches the message. It does not send mail to a real inbox. |
 | Support contacts | Set SUPPORT_PHONE and SUPPORT_EMAIL in .env to display clickable phone and email links. Both are public when set. |
 | Payments | DEMO is the default. Personal UPI QR payments require independent bank review. Razorpay uses a server-created order and signed captured-payment notification. Read [the payment setup](docs/PAYMENTS.md) first. |
-| Ports | If you change APP_PORT, also adjust PUBLIC_URL. Use the same host consistently when testing cookies and email links. |
+| Ports | If you change APP_PORT, also adjust PUBLIC_URL. Use the same host consistently when testing cookies. |
 | Apply settings | Run `docker compose up -d --force-recreate app`. Keep the original database passwords and MFA_KEY. |
 
-The local inbox contains recovery links. Do not expose it publicly. For external mail configure SMTP_HOST, SMTP_PORT, SMTP_AUTH, SMTP_TLS, SMTP_USER, SMTP_PASSWORD and MAIL_FROM. Use a verified sender and a trusted HTTPS PUBLIC_URL.
+The local inbox exposes all email codes. Do not expose it publicly. For external mail configure SMTP_HOST, SMTP_PORT, SMTP_AUTH, SMTP_TLS, SMTP_USER, SMTP_PASSWORD and MAIL_FROM. Use a verified sender and a trusted HTTPS PUBLIC_URL.
 
 ## Engineering notes
 

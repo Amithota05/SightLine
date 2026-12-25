@@ -12,10 +12,10 @@ This is an implementation review with local functional checks. It is not a penet
 | 6 | Rate limits | Redis fixed-window counters for writes, account availability, login, recovery, uploads and settings. Redis failure falls back to bounded local counters. Apply additional ingress limits to high-volume reads. |
 | 7 | JWT secrets | The application uses revocable opaque sessions. No JWT signing secret is required. A separate random 256-bit key encrypts TOTP secrets using AES-GCM with the account ID as associated data. |
 | 8 | Private keys | Razorpay API and webhook secrets, SMTP credentials, database credentials and the MFA key stay server-side. Razorpay Checkout needs the public key ID. No secret values ship in the ZIP. |
-| 9 | Passwords | BCrypt cost 12, unique salt, password policy and 72-byte cap before hashing. Recovery uses a digest of a one-time 256-bit random value valid for 15 minutes. |
+| 9 | Passwords | BCrypt cost 12, unique salt, password policy and 72-byte cap before hashing. Recovery uses a six-digit email code with a five-minute Redis TTL and five attempts. |
 | 10 | MFA | TOTP mandatory for administrators, opt-in for customers. The server consumes each accepted time step atomically. Password reset also requires the enrolled authenticator. |
 | 11 | CORS | Same-origin browser access. No wildcard credentials or CORS grants. Preflight requests are denied. PUBLIC_URL defines the trusted origin for writes. |
-| 12 | Browser storage | HTTP-only SameSite Strict session cookies. No localStorage or sessionStorage credentials. Reset URLs use a fragment removed after loading. Set SECURE_COOKIE=true behind HTTPS. |
+| 12 | Browser storage | HTTP-only SameSite Strict session cookies. No localStorage or sessionStorage credentials. Email codes stay out of URLs. Set SECURE_COOKIE=true behind HTTPS. |
 | 13 | Permissions | The registration model cannot assign a role. Admin handlers check the database role and MFA enrollment. Approval of one's own deposit is blocked. |
 | 14 | PostgreSQL RLS | ENABLE and FORCE RLS on bookings, tickets, saved, notifications and payments. The app rejects a superuser or BYPASSRLS connection. A separate test checked ownership, no-context isolation and forbidden inserts. |
 | 15 | Webhooks | HMAC-SHA256 over the unchanged body, constant-time comparison, order, INR, amount and capture checks, duplicate handling and refund review. Local tests used signed fixtures. |
@@ -41,6 +41,12 @@ npm audit
 
 The trusted service scope is needed for inventory, ticket issuance, reissue, payment reconciliation and inbox delivery. Customer queries explicitly scope their owner. A database principal able to execute arbitrary SQL could set a service scope. RLS here protects against accidental unscoped reads, not compromise of the backend. For production separate migration ownership from application grants and split privileged worker access. Accounts, sessions and reset tokens are managed by server-side checks and are outside these five RLS policies.
 
-The local database, broker and Redis run on the Compose network. Mailpit on localhost captures recovery links. It is a development inbox. Keep it inaccessible to customers. Add TLS, managed storage for secrets, retention policies, backups, email verification, monitoring, fraud controls, gateway reconciliation and an independent security review before exposing a payment deployment. The CSRF token session resides in one app process. Horizontal deployment needs sticky routing or a shared session store.
+The local database, broker and Redis run on the Compose network. Mailpit on localhost captures verification codes. It is a development inbox. Keep it inaccessible to customers. Add TLS, managed storage for secrets, retention policies, backups, monitoring, fraud controls, gateway reconciliation and an independent security review before exposing a payment deployment. The CSRF token session resides in one app process. Horizontal deployment needs sticky routing or a shared session store.
 
 [OWASP CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html) · [Upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html) · [PostgreSQL policies](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
+
+## Email codes
+
+Redis stores an HMAC of the code bound to the purpose, normalized address and either the requested username or the existing account credentials. A purpose-specific prefix separates the MAC input from existing MFA operations. Redis Lua scripts apply cooldowns, consume successful codes and count failed attempts atomically. Verification fails closed during Redis outages. A consumed code stays spent even if TOTP or a subsequent SQL operation fails. A reset revokes all sessions.
+
+Mail dispatch runs asynchronously. A successful HTTP response acknowledges the request only. SMTP failures require a resend. Existing availability hints disclose registered addresses. Email-only login relies on mailbox security. Enable TOTP for additional protection. Before deploying with real email, audit legacy unverified addresses and ensure no development accounts remain. Keep Mailpit private and separate from any public installation.

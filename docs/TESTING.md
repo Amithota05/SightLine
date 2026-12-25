@@ -1,12 +1,16 @@
 # Verification and performance
 
+## Email OTP checks
+
+The 2.1.0 integration suite checks the lifetime, cooldown, five-attempt cap, scope, expiry and single use under 16 simultaneous requests. HTTP and browser checks use a disposable Compose stack with the default local Mailpit ports. Leave real SMTP settings unset during these checks. The previous release is the baseline for benchmark, payment and admin browser results.
+
 ## Environment and results
 
 The application was built and run on a shared Linux host using Java 21, Spring Boot 4.2.1, PostgreSQL 17.12, Redis 8.0.2 and Kafka 4.4.0. The browser checks used Chromium and Playwright. The application tests used a standalone JVM hosting a KRaft test broker. The JUnit tests started a separate embedded broker. Compose pins Redis 7.4. Its configuration was parsed with the Compose CLI. The Docker daemon, native Windows PowerShell and hosted GitHub Actions runners were unavailable for execution.
 
 | Check | Observed result |
 | --- | --- |
-| Maven verification | 13 passed, 0 failed and 0 skipped. Three unit and ten integration tests |
+| Maven verification | 15 passed, 0 failed and 0 skipped. Three unit and twelve integration tests |
 | Concurrent holds | 64 accounts competed for one seat. One hold succeeded. Sixteen confirmations yielded one booking |
 | Without Redis locking | 32 customer attempts using a bypassed cache produced one booking |
 | Rescheduling | Eight confirmation races left no active ticket on an obsolete date. A forced rollback preserved original tickets |
@@ -16,7 +20,7 @@ The application was built and run on a shared Linux host using Java 21, Spring B
 | Personal QR | Local non-payable test fixture. Direct confirmation blocked, reference reviewed by a separate admin, approved ticket cancelled and refund recorded |
 | Customer browser | Discovery after login, saved events, mobile menu, interactive seat preview, restore after reload, cancellation, profile updates and footer links |
 | Admin browser | TOTP login, dashboard, invalid image rejection, real JPEG upload, event creation and 96 priced seats |
-| Password recovery | A local SMTP sink received a one-time link. Browser reset, prior-session invalidation, replay denial and new login passed |
+| Password recovery | Mailpit received plain text and HTML codes. Browser reset, prior-session invalidation, replay denial and new login passed |
 | Layout | Confirmed no document-width overflow on the dashboard at 320, 360, 390, 700, 768, 880, 1024 and 1280 CSS pixels. Checked additional pages at 390 pixels. No physical devices were used |
 | Errors | Unknown server page returned the custom HTML 404. Anonymous and unauthorized route checks returned 401 and 403 |
 
@@ -61,7 +65,7 @@ foreach ($mode in @("false", "true")) {
 - Java 21 and Maven 3.9 can run `mvn test` for the three standalone unit tests. Integration tests require RUN_INTEGRATION=true, DB_PASSWORD and MFA_KEY. Use a disposable PostgreSQL database named sightline, role sightline with CREATE on the database and no superuser or bypass privileges, plus Redis on localhost. Run `mvn verify`. Tests leave rows in sightline_test and use logical Redis database 14. The CI workflow shows the exact setup.
 - For a disposable running DEMO app, run `python scripts/smoke.py` with ADMIN_EMAIL, ADMIN_PASSWORD and ADMIN_TOTP in the process environment. It creates accounts and reschedules event 3. Do not check secrets into source control. An admin code already used in the current 30-second window cannot be used again.
 - The optional browser check uses Python 3.11 or newer. Install Playwright with `python -m pip install playwright`, run `python -m playwright install chromium`, then `python scripts/browser.py`. This assumes the original sample catalog, an available D9 seat and DEMO mode. The script creates an account and cancels its test ticket.
-- For a manual reset check, request a reset, follow the link from Mailpit, change the password, then try the link a second time. The previous session and reset token should both be invalid.
+- For a manual reset check, request a reset, copy the code from Mailpit, change the password, then try the code a second time. The previous session and reset code should both be invalid.
 - To test competing buyers, use separate browser profiles. Select the same seat on both screens and request the hold simultaneously. Only one account should reach checkout. Inspect the booking table from a trusted operator connection if investigating unexpected results.
 
 Test logs can include an intentional consumer error during the dead-letter test. Confirm the final Maven summary. Never run purchase tests against real inventory or live payment accounts.

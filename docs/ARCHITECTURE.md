@@ -42,7 +42,9 @@ All paths below are relative to `/api`. First GET /api/csrf and keep the returne
 | GET /events | Future events with ID, start and revision |
 | GET /events/{id}/seats | Public seat map with label, price, state and show revision |
 | POST /availability | `{"field":"username","value":"alex"}` or field `email` |
-| POST /register | Username, email, password and confirm |
+| POST /email-code | email, purpose (register, login or reset), username for registration |
+| POST /register | username, email, password, confirm and emailCode |
+| POST /email-login | email, emailCode and otp when MFA is enabled. Customers only |
 | POST /login | Email and password |
 | GET /me · POST /logout | Read or revoke the current session |
 | GET /holds | Restore the account's live lease and remaining milliseconds |
@@ -62,7 +64,7 @@ Expect 400 for invalid input, 401 for missing sessions, 403 for insufficient per
 | Method and path | Purpose |
 | --- | --- |
 | GET /config · GET /csrf | Public payment mode and support contacts, or CSRF token |
-| POST /forgot · POST /reset | Request a recovery link, redeem once with new credentials and any required authenticator code |
+| POST /reset | email, emailCode, password, confirm and otp if enrolled. Revokes every session |
 | POST /profile · POST /password · POST /sessions/revoke | Edit name and city, update password, revoke other sessions |
 | POST /mfa/start · POST /mfa/enable | Reauthenticate and verify the new authenticator code |
 | GET /saved · POST or DELETE /saved/{show} | List and maintain the customer's saved events |

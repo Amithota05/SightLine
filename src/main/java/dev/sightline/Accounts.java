@@ -1,5 +1,6 @@
 package dev.sightline;
 
+import dev.sightline.EmailCodes.Purpose;
 import jakarta.servlet.http.*;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -26,29 +27,29 @@ class Accounts {
   boolean secure;
 
   final Factors factors;
-  final org.springframework.mail.javamail.JavaMailSender mail;
+  final EmailCodes codes;
   final org.springframework.transaction.support.TransactionTemplate tx;
-
-  @Value("${PUBLIC_URL:http://localhost:8080}")
-  String base;
-
-  @Value("${MAIL_FROM:access@sightline.local}")
-  String from;
 
   Accounts(
       JdbcTemplate db,
       Cache cache,
       Factors factors,
-      org.springframework.mail.javamail.JavaMailSender mail,
+      EmailCodes codes,
       org.springframework.transaction.support.TransactionTemplate tx) {
     this.db = db;
     this.cache = cache;
     this.factors = factors;
-    this.mail = mail;
+    this.codes = codes;
     this.tx = tx;
   }
 
-  record Credentials(String username, String email, String password, String confirm, String otp) {}
+  record Credentials(
+      String username,
+      String email,
+      String password,
+      String confirm,
+      String otp,
+      String emailCode) {}
 
   record Check(String field, String value) {}
 
@@ -63,7 +64,13 @@ class Accounts {
 
   record Profile(String name, String city) {}
 
-  record Change(String current, String password, String confirm, String otp, String token) {}
+  record Change(
+      String current,
+      String password,
+      String confirm,
+      String otp,
+      String email,
+      String emailCode) {}
 
   record Login(User user, String hash, String secret, long last) {}
 
@@ -187,11 +194,72 @@ class Accounts {
     return Map.of("taken", Boolean.parseBoolean(result));
   }
 
+  record CodeRequest(String purpose, String email, String username) {}
+
+  // Only new registrations bind to a username. Password changes and MFA enrollment
+  // invalidate pending login and reset codes for an existing account.
+  private String binding(Login login) {
+    return login == null ? "missing" : login.user.id + "|" + login.hash + "|" + login.secret;
+  }
+
+  @PostMapping("/email-code")
+  void sendCode(@RequestBody CodeRequest body, HttpServletRequest req) {
+    cache.limit("mail-ip:" + req.getRemoteAddr(), 20);
+    String email = validate("email", body.email);
+    cache.limit("mail-to:" + digest(email), 5);
+    Purpose purpose =
+        switch (Objects.toString(body.purpose, "")) {
+          case "register" -> Purpose.REGISTER;
+          case "login" -> Purpose.LOGIN;
+          case "reset" -> Purpose.RESET;
+          default -> throw Problem.invalid("Unknown email request.");
+        };
+    Login l = byEmail(email);
+    if (purpose == Purpose.REGISTER) {
+      String name = validate("username", body.username);
+      if (l != null
+          || db.queryForObject(
+              "SELECT EXISTS(SELECT FROM accounts WHERE username=?)", Boolean.class, name))
+        throw Problem.conflict("Username or email already registered.");
+      codes.issue(purpose, email, name, true);
+    } else {
+      codes.issue(
+          purpose,
+          email,
+          binding(l),
+          l != null && (purpose == Purpose.RESET || "CUSTOMER".equals(l.user.role)));
+    }
+  }
+
+  private Login verifyEmail(Purpose purpose, String email, String code) {
+    db.queryForList("SELECT id FROM accounts WHERE email=? FOR UPDATE", email);
+    Login l = byEmail(email);
+    if (l == null || (purpose == Purpose.LOGIN && !"CUSTOMER".equals(l.user.role)))
+      throw Problem.invalid(
+          "Invalid or expired email code. Check your latest email or request a new code.");
+    codes.consume(purpose, email, binding(l), code);
+    return l;
+  }
+
+  @PostMapping("/email-login")
+  User emailLogin(@RequestBody Credentials body, HttpServletRequest req, HttpServletResponse res) {
+    cache.limit("login:" + req.getRemoteAddr(), 25);
+    String email = validate("email", body.email);
+    cache.limit("account:" + digest(email), 10);
+    return tx.execute(
+        st -> {
+          Login l = verifyEmail(Purpose.LOGIN, email, body.emailCode);
+          factor(l, body.otp);
+          return signIn(l.user, res);
+        });
+  }
+
   @PostMapping("/register")
   User register(@RequestBody Credentials body, HttpServletRequest req, HttpServletResponse res) {
     cache.limit("register:" + req.getRemoteAddr(), 12);
     String username = validate("username", body.username), email = validate("email", body.email);
     validatePassword(body.password, body.confirm);
+    codes.consume(Purpose.REGISTER, email, username, body.emailCode);
     UUID id = UUID.randomUUID();
     try {
       db.update(
@@ -364,65 +432,20 @@ class Accounts {
         digest(sightline));
   }
 
-  @PostMapping("/forgot")
-  void forgot(@RequestBody Credentials body, HttpServletRequest req) {
-    String email = validate("email", body.email);
-    cache.limit("forgot:" + req.getRemoteAddr(), 10);
-    cache.limit("recover:" + digest(email), 3);
-    Login l = byEmail(email);
-    if (l == null) return;
-    String token = HexFormat.of().formatHex(random.generateSeed(32));
-    db.update(
-        "INSERT INTO reset_codes VALUES(?,?,now()+interval '15 minutes') ON CONFLICT(account_id) DO"
-            + " UPDATE SET digest=excluded.digest,expires_at=excluded.expires_at",
-        digest(token),
-        l.user.id);
-    Thread.startVirtualThread(
-        () -> {
-          var message = new org.springframework.mail.SimpleMailMessage();
-          message.setFrom(from);
-          message.setTo(email);
-          message.setSubject("Reset your Sightline password");
-          message.setText(
-              "Use this link within 15 minutes to change your password. Ignore this email if you"
-                  + " did not request a reset.\n"
-                  + base
-                  + "/#reset/"
-                  + token);
-          try {
-            mail.send(message);
-          } catch (Exception ignored) {
-            org.slf4j.LoggerFactory.getLogger(Accounts.class)
-                .warn("Recovery mail could not be delivered");
-          }
-        });
-  }
-
   @PostMapping("/reset")
   void reset(@RequestBody Change body, HttpServletRequest req) {
-    cache.limit("reset:" + req.getRemoteAddr(), 10);
+    cache.limit("reset:" + req.getRemoteAddr(), 15);
+    String email = validate("email", body.email);
     validatePassword(body.password, body.confirm);
     tx.executeWithoutResult(
         st -> {
-          String hash = digest(Objects.toString(body.token, ""));
-          var rows =
-              db.queryForList(
-                  "SELECT account_id FROM reset_codes WHERE digest=? AND expires_at>now()",
-                  UUID.class,
-                  hash);
-          if (rows.isEmpty()) throw Problem.invalid("Invalid or expired link.");
-          UUID id = rows.getFirst();
-          String email =
-              db.queryForObject(
-                  "SELECT email FROM accounts WHERE id=? FOR UPDATE", String.class, id);
-          if (db.update("DELETE FROM reset_codes WHERE digest=? AND expires_at>now()", hash) != 1)
-            throw Problem.invalid("Link already used.");
-          factor(byEmail(email), body.otp);
+          Login l = verifyEmail(Purpose.RESET, email, body.emailCode);
+          factor(l, body.otp);
           db.update(
               "UPDATE accounts SET password_hash=?,pending_secret=NULL WHERE id=?",
               passwords.encode(body.password),
-              id);
-          invalidate(id);
+              l.user.id);
+          invalidate(l.user.id);
         });
   }
 

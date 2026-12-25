@@ -1357,3 +1357,18 @@ code {
     justify-content: flex-start;
   }
 }
+
+.delivery {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+input[name="emailCode"] {
+  font-size: 1.5rem;
+  text-align: center;
+  letter-spacing: 0.32em;
+  font-variant-numeric: tabular-nums;
+}
+#resend:disabled {
+  color: #645e70;
+  cursor: default;
+}
