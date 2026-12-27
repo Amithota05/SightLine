@@ -1,80 +1,196 @@
-# Sightline
+# SightLine
 
-**Discover events, preview a seat in 3D and manage tickets from one account.** The example catalog covers concerts, cinema, comedy, theatre, workshops and food events across five Indian cities. The fictional shows and their dates are seeded on the first database startup.
+![SightLine — See the view before you book the seat. Ticket for seat H7.](docs/media/sightline.jpg)
 
-Java 21 · Spring Boot 4.2.1 · PostgreSQL 17 · Redis · Apache Kafka · Three.js · Docker Compose · JUnit Jupiter · Mockito · k6
+[![Verify Sightline](https://github.com/Amithota05/SightLine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Amithota05/SightLine/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/tag/Amithota05/SightLine?color=da3427&label=tag)](https://github.com/Amithota05/SightLine/releases)
+![Java 21](https://img.shields.io/badge/Java-21-25334a?logo=openjdk)
+![Spring Boot](https://img.shields.io/badge/Spring_Boot-4.2.1-386641?logo=springboot&logoColor=white)
 
-[Architecture](docs/ARCHITECTURE.md) · [Payments](docs/PAYMENTS.md) · [Security controls](docs/SECURITY.md) · [Test results](docs/TESTING.md) · [Bug review](docs/BUGS.md) · [Image credits](docs/CREDITS.md)
+**What does the pitch look like from H7? What happens if two people try to book it at once?** SightLine answers the first question with an interactive 3D preview and the second with a reservation engine that keeps seat ownership in PostgreSQL.
 
-## Version 2.10.0
+[Product tour](#product-tour) · [Run locally](#run-locally) · [Booking design](#booking-design) · [Test results](#test-results) · [Engineering notes](#engineering-notes)
 
-- **Group bookings.** Choose one to eight seats or standing passes. A group is held and confirmed together. Each admission gets its own QR image, print button and cancellation record. Stadium maps use circles around the field or stage.
-- **Entry and email.** Open **Admin → Scan entry** for the correct show. Read the QR with the camera, select a PNG or JPEG, or enter the printed code. Check the show and choose **Check in**. Admission is final. Gates are available for any upcoming show and remain available during the event. Use a disposable ticket to test.
-- **Booking stress test.** Run `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stress.ps1` from the repository root after setup. This starts a separate Compose project with temporary test data. [Results and scope](docs/TESTING.md).
-- **Security.** CI checks packaged Maven dependencies against OSV and runs npm audit. Dependabot checks for updates weekly.
+## Product tour
 
-- **Two-step sign-in.** Customers enter their username or email and password. Registration and password recovery use a six-digit email code. Only an enrolled customer or administrator sees an authenticator prompt after a successful password check.
-- **Showtimes and inventory.** Three cinema titles offer multiple screenings. Each screening has its own inventory. Stadium demos include a cricket match, a football match and a concert. Open grounds offer standing passes. All dates, layouts and matches are fictional.
-- **Organizer tools.** The separate Admin button opens sales totals, cancellations, live holds, ticket face value, occupancy by category, top shows, search and CSV export. Edit details per showtime, reschedule with ticket reissue or archive unused inventory.
-- **Operations.** A monitoring profile provisions eight Grafana panels and Prometheus. A k6 test and an isolated recovery drill exercise the service. See [Operations](docs/OPERATIONS.md) and [test results](docs/TESTING.md).
-- **Checkout.** DEMO is the default. Razorpay supports verified capture and organizer-approved refunds. [Configuration and limitations](docs/PAYMENTS.md).
+Follow two friends booking **H6 and H7** for a Bengaluru–Mumbai T20 match. They can hold the seats together, then enter separately with individual QR tickets.
 
-## Start on Windows
+[![Animated walkthrough of event discovery, stadium seating, the H7 view, confirmation and organizer check-in](docs/media/preview.gif)](docs/media/tour.mp4)
 
-Start Docker Desktop with Linux containers. Open PowerShell in the project root beside pom.xml. Run one command.
+[Download the 24-second MP4](docs/media/tour.mp4?raw=true) · [Browse full-size screenshots](docs/media/)
+
+*The tour uses Chromium captures of the v2.10.0 frontend with sample API responses. The events, sales figures and gate scan are illustrative. Checkout runs in DEMO mode.*
+
+### From the pitch to the cinema
+
+Select a numbered seat to reveal **View from my seat**. Drag to look around or zoom in. The camera follows the seat’s position around the stadium or its row and column in a cinema. Open grounds offer standing passes by quantity.
+
+| Stadium · H7 | Cinema · H7 |
+| :--- | :--- |
+| [![Simulated view across the cricket field from H7](docs/media/pitch.jpg)](docs/media/pitch.jpg) | [![Simulated view of the movie screen from H7](docs/media/cinema.jpg)](docs/media/cinema.jpg) |
+
+These are fictional venue models. A preview is free to explore and never reserves inventory.
+
+<details>
+<summary><strong>Explore all four desktop screens</strong></summary>
+
+| Discover events | Select seats |
+| :--- | :--- |
+| [![Events dashboard with city, category and price filters](docs/media/discover.jpg)](docs/media/discover.jpg) | [![Circular stadium map with two selected seats](docs/media/stadium.jpg)](docs/media/stadium.jpg) |
+| **Manage individual passes** | **Run the event** |
+| [![Separate print, QR and cancellation actions on each ticket](docs/media/tickets.jpg)](docs/media/tickets.jpg) | [![Organizer sales, holds, occupancy and event controls](docs/media/admin.jpg)](docs/media/admin.jpg) |
+
+</details>
+
+![Mobile event discovery and individual tickets for a group reservation](docs/media/mobile.jpg)
+
+## Run locally
+
+Start Docker Desktop with Linux containers, then run the commands below from the repository root. Docker Compose builds the application. The Windows launcher generates private credentials on first use and waits for the API to start.
+
+**Windows · PowerShell**
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1
 ```
 
-This generates .env on first use, builds the app, starts monitoring and waits for the event API. Add `-NoMonitor` to skip Grafana and Prometheus. No local Java, Maven or Node installation is needed for Compose. On macOS or Linux run `python3 scripts/setup.py` followed by `docker compose --profile monitor up --build -d`.
+<details>
+<summary><strong>macOS or Linux</strong></summary>
 
-Existing installations should use the same .env and Compose project name **sightline-v2**. Back up data before upgrading. Flyway applies V5 to v2.6 databases. Verify PAYMENT_MODE=DEMO before testing. Keep your original MFA_KEY, database passwords and admin credentials. Never commit .env. Avoid deleting volumes. Stop the stack using `docker compose --profile monitor down`.
+```bash
+python3 scripts/setup.py
+docker compose --profile monitor up --build -d
+```
 
-Open [Sightline](http://localhost:8080) and [Mailpit](http://localhost:8025) in separate tabs. Verification codes expire after five minutes or five wrong attempts. Resend after 30 seconds. A replacement invalidates the previous code. The local inbox catches messages without sending external mail.
+Wait for the events page to load before registering.
 
-## Customer walkthrough
+</details>
 
-1. Select **Sign in → Create new account**. Use a fictitious email for local testing. Username and email hints appear after typing pauses. Enter the code from Mailpit to finish registration.
-2. Customer login opens discovery. Try the featured events, search, city picker, category filters, starting price and date range. Tap a heart to save an event.
-3. Open an event to see its date, venue, language, duration, age guidance and description. Choose **Choose seats**. No seat is selected initially.
-4. Tap a seat to reveal **View from my seat**. Drag, use the arrow keys, zoom or reset. The interactive view loads only on demand. A simulated Canvas projection is available when WebGL fails.
-5. Hold your selection for up to ten minutes. The server shortens that deadline if the event starts sooner. Only a hold you explicitly made is restored on reload. In DEMO mode, confirm without transferring money.
-6. From your account, edit your display name or city, view saved events, cancel upcoming tickets, download or print an individual ticket, check payment status, review notifications, set up an authenticator, change your password or sign out other devices.
+| Open | Try this |
+| :--- | :--- |
+| [SightLine](http://localhost:8080) | Create a customer account with a test address. |
+| [Mailpit](http://localhost:8025) | Find the registration code. After booking, open the attached QR tickets. |
+| [Grafana](http://localhost:3100/d/sightline) | Watch request rate, p95 latency, cache hits and pending notifications. |
+| [Prometheus](http://localhost:9095/targets) | Check that the application metrics target is up. |
 
-7. For optional MFA, select your profile and **Want to authenticate yourself?**. Confirm your current password, scan the QR in Google Authenticator and enter a fresh code. To disable MFA, use the same toggle with password and TOTP. For password recovery an enrolled account needs both the email code and a fresh authenticator code.
+<details>
+<summary><strong>Try the full booking flow, including admin check-in</strong></summary>
 
-## Administrator walkthrough
 
-Open the generated .env **privately**. The setup scripts generate a unique ADMIN_EMAIL, ADMIN_PASSWORD and ADMIN_TOTP. Use a password manager. Never publish these values.
+1. Choose a match, select two available seats and preview the second seat. Hold the pair, reload the page and confirm the restored reservation.
+2. Open **My tickets**. Download one QR pass and keep the other ticket available for cancellation.
+3. In a separate browser profile, sign in with `ADMIN_EMAIL` and `ADMIN_PASSWORD` from your local `.env`. Enroll `ADMIN_TOTP` as a time-based authenticator key and enter the six-digit code when prompted.
+4. In **Admin → Scan entry**, choose the same show, load the downloaded ticket and confirm admission. Scan it again to see the duplicate rejected. The customer can still cancel the other ticket before showtime.
 
-1. In an authenticator app, add an account using a **time-based setup key**. Enter the ADMIN_TOTP value once. Use six digits, SHA-1 and 30-second intervals if asked.
-2. Enter ADMIN_EMAIL and ADMIN_PASSWORD. On the second screen enter the current six-digit authenticator code. Codes are single-use. After a successful login, wait for the next code before signing in again.
-3. The admin dashboard opens automatically. You can also open it using the Admin header button. Customers have no organizer key, role switch or administrative route access.
-4. Use **Add event** to set the venue, city, time in IST, price, category, language, age, duration, artwork and description. Choose bundled artwork or upload a JPEG or PNG under 3 MB. Set capacity and optionally add up to seven extra showtimes. Use **Price** to change the base price once live holds end. Tier differences and confirmed ticket prices are preserved. Administrators cannot book.
-5. **Reschedule** an event. Confirmed customers keep their seats, receive fresh ticket IDs and see an inbox update. Pending holds expire. Use separate browser profiles to try the customer and administrator views side by side.
+</details>
 
-Admin credentials are bootstrapped at first startup. Modifying the initial password in .env later does not change a stored password. The application never promotes an existing customer by matching email. Keep the MFA encryption key with your protected database backups. Changing it makes existing authenticator enrollments unreadable.
+> [!IMPORTANT]
+> Keep `.env` private. The defaults use Mailpit and `PAYMENT_MODE=DEMO`. No money moves. External SMTP is optional. Razorpay capture and refund handling were tested with simulated provider responses. Merchant sandbox and live transactions remain unverified.
 
-## Configure local services
+Stop the stack with `docker compose --profile monitor down`. Keep the database volume and original `.env` when upgrading. Back up existing data before applying migrations.
 
-| Setting | Behaviour |
-| --- | --- |
-| Password recovery | Use **Forgot password?** and open [Mailpit](http://localhost:8025) locally. The demo mail server catches the message. It does not send mail to a real inbox. |
-| Support contacts | Set SUPPORT_PHONE and SUPPORT_EMAIL in .env to display clickable phone and email links. Both are public when set. |
-| Payments | DEMO by default. See [payment boundaries](docs/PAYMENTS.md). |
-| Ports | If you change APP_PORT, also adjust PUBLIC_URL. Use the same host consistently when testing cookies. |
-| Apply settings | Run `docker compose up -d --force-recreate app`. Keep the original database passwords and MFA_KEY. |
+## Booking design
 
-The local inbox exposes all email codes. Do not expose it publicly. For external mail configure SMTP_HOST, SMTP_PORT, SMTP_AUTH, SMTP_TLS, SMTP_USER, SMTP_PASSWORD and MAIL_FROM. Use a verified sender and a trusted HTTPS PUBLIC_URL.
+A customer can hold **one to eight places** for up to ten minutes, shortened if the show starts sooner. If one seat is taken, the entire hold rolls back. PostgreSQL commits the bookings, ticket records and notification outbox entries in one transaction.
+
+```mermaid
+flowchart TD
+    UI["Customer and organizer screens"] --> API["Spring Boot API"]
+    API -->|Cache and expiring locks| R[("Redis")]
+    API -->|Reservations and admission| DB[("PostgreSQL")]
+    DB -->|Outbox| Relay["Event relay"]
+    Relay --> K["Kafka"]
+    K --> Inbox["Inbox consumer"]
+    Inbox -->|Store once per event| DB
+    Inbox -->|Delivery failure| Retry["Retry topics"]
+    Retry --> Inbox
+    Retry -->|Attempts exhausted| DLT["Dead-letter topic"]
+    DB -->|Pending tickets| Worker["Ticket email worker"]
+    Worker --> SMTP["Mailpit or SMTP provider"]
+    style API fill:#292342,color:#fff,stroke:#292342
+    style DB fill:#136f68,color:#fff,stroke:#136f68
+    style R fill:#c53e32,color:#fff,stroke:#c53e32
+```
+
+### Two customers, one shared seat
+
+Suppose one customer wants H6 and H7 while another wants H7 alone. Both may have seen H7 as available in a cached seat map.
+
+| Stage | What protects the booking |
+| :--- | :--- |
+| **Hold** | Redis attempts a short-lived lock per seat. The service locks PostgreSQL rows in a consistent order and checks current ownership. If H7 is unavailable, the group request rolls back and H6 stays free. |
+| **Confirm** | The server checks the owner, hold ID and database time. A partial unique index permits only one active booking per show and seat. Retrying a successful confirmation returns the existing booking. |
+| **Deliver** | The Kafka relay retries unpublished events after broker recovery. A separate worker sends ticket attachments over SMTP. Neither network call holds up the booking transaction. |
+| **Admit or cancel** | The gate accepts the current ticket revision once. Admission and cancellation serialize on the ticket row. A reschedule invalidates the old QR and issues a replacement. |
+
+[Reservation code](src/main/java/dev/sightline/Reservations.java) · [Admission code](src/main/java/dev/sightline/Admissions.java) · [Database constraints](src/main/resources/db/migration/) · [HTTP endpoints](docs/ARCHITECTURE.md#http-interface)
+
+## Test results
+
+### What happens when 1,000 customers want the same seat?
+
+**One customer booked it. The other 999 received HTTP 409.** The test retried the winning confirmation and checked the database for duplicate tickets.
+
+| Synthetic customers | Available seats | Confirmed | Conflicts | Duplicate bookings |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1 | 1 | 999 | 0 |
+| 5,000 | 100 | 100 | 4,900 | 0 |
+
+The [HTTP contention test](src/test/java/dev/sightline/BookingStressTest.java) used **64 concurrent workers** with distinct customer sessions and a raised loopback request quota. The v2.10.0 Java run passed all 21 tests, including integration and stress checks.
+
+### How much faster were cached seat maps?
+
+In a local k6 comparison at roughly **550 availability reads per second**, p95 latency fell from **5.03 ms to 2.12 ms**. Both runs used the same indexes and the same 96-seat show.
+
+![Seat map p95 fell from 5.034 milliseconds without caching to 2.120 with caching.](docs/media/latency.jpg)
+
+<details>
+<summary><strong>Compare the raw k6 results</strong></summary>
+
+| Seat-map reads | [Cache off](docs/results/uncached.json) | [Cache on](docs/results/cached.json) |
+| :--- | ---: | ---: |
+| Requests | 16,501 | 16,501 |
+| Mean latency | 1.753 ms | 0.874 ms |
+| p95 latency | 5.034 ms | 2.120 ms |
+| Failed checks / dropped iterations | 0 / 0 | 0 / 0 |
+
+</details>
+
+These measurements cover local read traffic. Purchase throughput and production latency require separate benchmarks.
+
+<details>
+<summary><strong>Reproduce the tests and review failure recovery</strong></summary>
+
+Run from the project root after setup. The first command creates an isolated test stack. The second reads seat availability from the running application.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stress.ps1
+docker compose --profile load run --rm -e RATE=550 -e DURATION=60s k6
+```
+
+| Interruption | Observed recovery |
+| :--- | :--- |
+| Redis paused | PostgreSQL preserved exclusive ownership of the seat. |
+| Application restarted | The customer signed in again and recovered the active hold. |
+| Kafka paused | Confirmation succeeded. The queued notification arrived after Kafka resumed. |
+
+See [reproduction details](docs/TESTING.md) for the warm-up and cache comparison. Follow the [isolated recovery drill](docs/OPERATIONS.md) before pausing services.
+
+</details>
 
 ## Engineering notes
 
-- A Redis TTL lock reduces competing writes. SQL row locks, lease ownership and a unique active-booking index enforce the reservation rules. A transaction writes the ticket and outbox together.
-- Kafka transports opaque event IDs. Notification delivery uses retries, a dead-letter topic and idempotent database inserts.
-- In the measured single-host run, k6 completed approximately 550 seat-map requests per second, with no dropped iterations. The comparison covers local read traffic only. See [methodology and raw results](docs/TESTING.md).
-- Run `docker compose --profile load run --rm k6` after the app starts. GitHub Actions defines separate Java and Compose verification jobs.
-- [Java services](src/main/java/dev/sightline) contain the reservation, identity, event, payment and notification code. [Database migrations](src/main/resources/db/migration) create the schema and access policies. [Browser modules](src/main/resources/static) are served by Spring Boot.
-- [3D source](frontend/hall.js) uses Three.js. The bundle is included. To regenerate it, enter the frontend directory, run `npm ci`, then `npm run build`. Review and commit the updated bundle with the source.
+| Topic | Guide |
+| :--- | :--- |
+| Java 21, Spring Boot, PostgreSQL, Redis and Kafka | [Architecture and API](docs/ARCHITECTURE.md) |
+| Email OTP, authenticator MFA, authorization and dependency scanning | [Security review](docs/SECURITY.md) |
+| SMTP delivery, demo checkout, Razorpay verification and refunds | [Payment and email setup](docs/PAYMENTS.md) |
+| Docker Compose, Grafana, Prometheus and recovery | [Local operations](docs/OPERATIONS.md) |
+| Regression fixes, trade-offs and known limits | [Bug review](docs/BUGS.md) |
+| Three.js, jsQR, fonts, icons and event photography | [Asset credits](docs/CREDITS.md) · [jsQR license](docs/jsQR-LICENSE.txt) |
 
-This is a local portfolio project. It uses fictional venues, a single broker and one database. It requires operational review before accepting customer funds. The [limitations](docs/BUGS.md) cover deployment, refunds, seat geometry and recovery.
+**Deployment scope.** The local stack runs one PostgreSQL instance and one Kafka broker. Before accepting real payments, validate provider callbacks and reconciliation, test backups and restore, and review production access controls.
+
+---
+
+Built by [Amit Hota](https://github.com/Amithota05) · [Releases](https://github.com/Amithota05/SightLine/releases) · [Issues](https://github.com/Amithota05/SightLine/issues)
